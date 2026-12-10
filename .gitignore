@@ -1,0 +1,19 @@
+# The repository contains code and documentation only. All source data, licensed
+# terminology files, caches, and generated artifacts stay local.
+data/
+outputs/
+manual-mapping.xlsx
+*.RRF
+*.obo
+*.xlsx
+*.pkl
+*.pkl.gz
+*.jsonl
+
+.venv/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+.DS_Store
+._*
+.env

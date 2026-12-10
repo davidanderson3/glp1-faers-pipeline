@@ -1,0 +1,156 @@
+# GLP-1 FAERS pipeline
+
+This workflow starts with FDA quarterly FAERS ASCII extracts and builds
+ingredient/reaction tables, the MedDRA-to-SNOMED mapped CSV, a counts CSV, and
+the HTML mapping report.
+
+The default analysis covers `2018q1` through `2026q1`. Change
+`QUARTERS`, `PERIOD`, and `SOURCE_PERIOD` together when intentionally building a
+different range.
+
+## Four-ingredient scope
+
+The workflow supports four ingredients:
+**dulaglutide, exenatide, liraglutide, and semaglutide**. Extending the workflow
+to an additional ingredient involves adding and validating its ingredient name
+and RxCUI, brand/product names and RxCUIs, spelling and free-text variants found
+in FAERS, and any relevant combination products. Extend the reference rows and
+regression tests at the same time.
+
+## What is included
+
+- `Makefile`: portable raw-to-report targets.
+- `scripts/`: the pipeline scripts and their local Python dependencies.
+- `config/validation.json`: validation thresholds for the default period.
+- `tests/`: focused unit tests for extraction, mapping, and validation logic.
+
+Supply FAERS records, reference inputs, and terminology releases using the
+local layout in [INPUTS.md](INPUTS.md). Generated caches and results are written
+under `outputs/`.
+
+## Inputs
+
+- **FDA FAERS quarterly ASCII extracts:** download each configured quarter from
+  the [FDA quarterly extract page](https://fis.fda.gov/extensions/FPD-QDE-FAERS/FPD-QDE-FAERS.html),
+  unzip it, and place its `DRUG`, `REAC`, and `INDI` files under
+  `data/raw/faers_ascii_<quarter>/ASCII/`.
+- **Four-ingredient target list:** obtain
+  `glp1_faers_target_drugs.csv` from the project maintainer and place it under
+  `data/reference/`. It contains dulaglutide, exenatide, liraglutide, and
+  semaglutide ingredient and product identifiers.
+- **UMLS Metathesaurus:** obtain a license and release from
+  [NLM UMLS](https://www.nlm.nih.gov/databases/umls.html), then place
+  `MRCONSO.RRF` and `MRREL.RRF` under `data/external/umls/META/`.
+- **SNOMED CT US Edition:** download an RF2 release through
+  [NLM UTS](https://www.nlm.nih.gov/healthit/snomedct/us_edition.html) and place
+  its `Snapshot` directory under `data/external/snomed/`.
+- **RxNorm:** download a full monthly release from
+  [NLM RxNorm](https://www.nlm.nih.gov/research/umls/rxnorm/docs/rxnormfiles.html)
+  and place its RRF files under `data/external/rxnorm/rrf/`. Obtain the three
+  project lookup CSVs from the maintainer and place them under
+  `data/reference/rxnorm_lookup/`.
+- **MedDRA/SNOMED crosswalks:** obtain `MedDRA - SNOMED Map.csv` and
+  `SNOMED - MedDRA Map.csv` from the maintainer under the applicable vocabulary
+  licenses, then place both files under `data/reference/mappings/`. The UMLS
+  release supplies the corresponding MedDRA and SNOMED concept records.
+- **OHDSI mapping evidence:** download a MedDRA and SNOMED vocabulary bundle
+  from [OHDSI Athena](https://athena.ohdsi.org/) and place `CONCEPT.csv`,
+  `CONCEPT_RELATIONSHIP.csv`, and `CONCEPT_SYNONYM.csv` under
+  `data/external/ohdsi/`.
+- **John-reviewed manual mappings:** obtain `manual-mapping.xlsx` and place it
+  under `data/reference/`. Each MedDRA code in the workbook supplies the
+  reviewed preferred SNOMED target used by the mapper.
+- **Review overrides:** obtain
+  `faers_glp1_meddra_snomed_review_overrides.csv` and place it under
+  `data/reference/`. A row in this file supersedes the workbook decision for
+  the same MedDRA code.
+- **MedGen, MONDO, and HPO mappings:** the first mapping run downloads the
+  public MedGen identifier map, MONDO ontology and SSSOM mappings, and HPO
+  ontology into `outputs/cache/`.
+- **Local UMLS search:** run the project UMLS search service at
+  `http://localhost:3000/api/search` for the default mapping configuration.
+  Obtain its setup instructions from the maintainer.
+
+The exact filenames, CSV headers, directory tree, and path override variables
+are documented in [INPUTS.md](INPUTS.md). Verify the layout with
+`make check-inputs`.
+
+## Setup
+
+Use Python 3.9.6 and create an environment:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -r requirements-dev.txt
+```
+
+Add the external and project-specific inputs described in `INPUTS.md`, then
+check the layout before starting the long build:
+
+```sh
+make check-inputs
+```
+
+The mapper uses a local UMLS search service by default. The path override
+variables are listed in [INPUTS.md](INPUTS.md).
+
+## Build
+
+Build the complete outputs and run the validation gate:
+
+```sh
+make all
+```
+
+Important targets:
+
+- `make faers-jsonl`: join and code each FAERS quarter, then concatenate it.
+- `make faers-pairs`: build the aggregated ingredient/adverse-event TSV.
+- `make faers-map`: build the mapped CSV.
+- `make csvs`: build the four-ingredient shareable CSV/TSV artifacts.
+- `make report`: build the FAERS HTML report.
+- `make validate`: validate the mapped table and report.
+- `make test`: run focused unit tests.
+- `make all`: run `csvs`, `report`, and `validate`.
+
+The raw workflow runs serially because the quarterly jobs share terminology
+caches. Use the documented `make` commands as written.
+
+MONDO, HPO, and MedGen reference caches are downloaded by the mapping scripts
+into `outputs/cache/` as needed. Supply the remaining inputs locally. The
+default configuration uses the local UMLS HTTP service. Setting
+`LOCAL_UMLS_SEARCH_LIMIT=0` selects the alternative local-files configuration
+and records that configuration in mapping provenance.
+
+## Outputs
+
+The default build writes:
+
+- `outputs/tables/faers_glp1_2018q1_2026q1_ingredient_adverse_event_pairs.tsv`
+- `outputs/tables/faers_glp1_2018q1_2026q1_report_input.csv`
+- `outputs/tables/faers_glp1_2018q1_2026q1_report_mapped.csv`
+- `outputs/tables/faers_glp1_2018q1_2026q1_report_mapped_derivative.csv`
+- `outputs/reports/faers_glp1_2018q1_2026q1_cases.csv`
+- `outputs/reports/faers_glp1_2018q1_2026q1_report.html`
+- `outputs/reports/faers_glp1_2018q1_2026q1_report_mdr_parent.html` when parent
+  fallback evidence is available.
+- `outputs/reports/faers_glp1_2018q1_2026q1_report_unmatched_choices.tsv`
+- `outputs/reports/faers_glp1_2018q1_2026q1_report_unmatched_choices.csv`
+- `outputs/metadata/faers_glp1_2018q1_2026q1.provenance.json`
+
+Intermediate JSONL files and downloaded caches are stored under `outputs/`.
+
+## Reproducibility and interpretation
+
+- Keep the UMLS release, SNOMED release, RxNorm release, OHDSI vocabulary
+  export, manual-review files, and quarter list fixed for a
+  reproducible rerun.
+- UMLS `MRCONSO.RRF`/`MRREL.RRF` and SNOMED RF2 are the terminology authority.
+  OHDSI files contribute supporting mapping evidence.
+- FAERS is a spontaneous-reporting system. Interpret counts and
+  disproportionality fields as reporting summaries and evaluate clinical
+  causality with appropriate additional evidence.
+- `config/validation.json` is calibrated to the default 2018Q1-2026Q1 inputs.
+  Review its thresholds before validating a different quarter range or a
+  different terminology/manual-review release.

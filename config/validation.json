@@ -1,0 +1,30 @@
+{
+  "mapped_tsv": {
+    "expected_total_rows": 13021,
+    "max_multiple_preferred_rows": 0,
+    "max_unmatched_rows": 1749,
+    "min_preferred_rows": 11228,
+    "required_columns": [
+      "ingredient_names",
+      "effect_meddra_id",
+      "effect_name",
+      "faers_case_count",
+      "max_incidence_per_1000",
+      "max_multiple_of_avg",
+      "medgen_codes",
+      "medgen_additional_snomed_codes",
+      "medgen_mondo_ids",
+      "medgen_hpo_ids",
+      "medgen_external_ids",
+      "preferred_mapping_codes",
+      "preferred_mapping_strings"
+    ]
+  },
+  "report_html": {
+    "required_sections": [
+      "Most Relevant Reactions By Ingredient",
+      "Unmatched",
+      "All Unmatched MedDRA Codes"
+    ]
+  }
+}
