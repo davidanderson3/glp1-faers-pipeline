@@ -11,6 +11,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from _mondo_xref_mapping import (  # noqa: E402
     build_hpo_external_ids_by_cui,
     collect_umls_external_ids_by_cui,
+    ensure_mondo_mapping_files,
     load_hpo_xref_external_ids,
     load_mondo_exact_mapping_index,
     mondo_component_prefixes_by_source_id,
@@ -52,6 +53,34 @@ def mrconso_line(cui, sab, code, *, scui="", sdui="", string="Example", suppress
 
 
 class MondoXrefMappingTests(unittest.TestCase):
+    def test_appledouble_sidecars_are_ignored(self):
+        with TemporaryDirectory() as tmpdir:
+            mapping_dir = Path(tmpdir)
+            mondo_path = mapping_dir / "mondo_exactmatch_sctid.sssom.tsv"
+            sidecar_path = mapping_dir / "._mondo_exactmatch_sctid.sssom.tsv"
+            write_sssom(
+                mondo_path,
+                [
+                    {
+                        "subject_id": "MONDO:0000001",
+                        "subject_label": "example disease",
+                        "predicate_id": "skos:exactMatch",
+                        "object_id": "SCTID:12345",
+                        "object_label": "Example disorder",
+                        "mapping_justification": "semapv:ManualMappingCuration",
+                    }
+                ],
+            )
+            sidecar_path.write_bytes(b"\x00\x05\x16\x07AppleDouble")
+
+            self.assertEqual(
+                ensure_mondo_mapping_files(mapping_dir),
+                [mondo_path],
+            )
+            mondo_index = load_mondo_exact_mapping_index([sidecar_path, mondo_path])
+            self.assertEqual(mondo_index["mapping_file_count"], 1)
+            self.assertIn("SCTID:12345", mondo_index["object_to_mondo"])
+
     def test_direct_meddra_exact_match_maps_single_snomed_and_mondo_id(self):
         with TemporaryDirectory() as tmpdir:
             mondo_path = Path(tmpdir) / "mondo.sssom.tsv"

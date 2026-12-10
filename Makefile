@@ -129,6 +129,9 @@ $(PRECOMPUTED_REACTION_JSONL): $(CODED_JSONL) scripts/precompute_tables.py
 	$(PYTHON) scripts/precompute_tables.py \
 		--jsonl "$(CODED_JSONL)" \
 		--drug-list "$(TARGET_DRUGS)" \
+		--ingredient-vocab "$(INGREDIENT_VOCAB)" \
+		--ingredient-to-product "$(INGREDIENT_TO_PRODUCT)" \
+		--product-vocab "$(PRODUCT_VOCAB)" \
 		--out-drug "$(PRECOMPUTED_DRUG_JSONL)" \
 		--out-reaction "$(PRECOMPUTED_REACTION_JSONL)"
 

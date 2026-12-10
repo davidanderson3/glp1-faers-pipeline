@@ -60,6 +60,10 @@ MONDO_OUTPUT_COLUMNS = [
 ]
 
 
+def is_appledouble_path(path):
+    return any(part.startswith("._") for part in Path(path).parts)
+
+
 def clean(value):
     return (value or "").strip()
 
@@ -111,7 +115,11 @@ def ensure_mondo_mapping_files(
 ):
     mapping_dir = Path(mapping_dir)
     mapping_dir.mkdir(parents=True, exist_ok=True)
-    existing_paths = sorted(mapping_dir.glob("*.sssom.tsv"))
+    existing_paths = sorted(
+        path
+        for path in mapping_dir.glob("*.sssom.tsv")
+        if path.is_file() and not is_appledouble_path(path)
+    )
     if existing_paths and not refresh:
         return existing_paths
 
@@ -223,7 +231,7 @@ def load_mondo_exact_mapping_index(paths, active_mondo_ids=None, active_snomed_c
     loaded_paths = []
 
     for path in paths:
-        if not path.exists():
+        if is_appledouble_path(path) or not path.is_file():
             continue
         loaded_paths.append(path)
         source_file = path.name
