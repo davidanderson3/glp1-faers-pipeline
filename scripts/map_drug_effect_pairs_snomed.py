@@ -5,18 +5,11 @@ import gzip
 import math
 import pickle
 import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
 
 from _cache_utils import load_or_build_gzip_pickle
-from _light_stemming import light_stem_token
-from _local_umls_search import (
-    DEFAULT_LOCAL_UMLS_SEARCH_LIMIT,
-    DEFAULT_LOCAL_UMLS_SEARCH_URL,
-    candidate_name_matches_term,
-    local_umls_top_snomed_candidates,
-)
 from _medgen_mapping import (
     DEFAULT_MEDGEN_ID_MAPPINGS,
     DEFAULT_MEDGEN_ID_MAPPINGS_URL,
@@ -55,7 +48,7 @@ from _faers_manual_review import (
     DEFAULT_MANUAL_WORKBOOK,
     load_manual_review_map_cached,
 )
-from _source_requirements import require_sources
+from _source_requirements import require_sources, warn_missing_sources
 from snomed_combined_coverage import (
     build_snomed_string_codes,
     empty_ohdsi_relationship_sets,
@@ -120,8 +113,6 @@ NEW_COLUMNS = [
     "medgen_mondo_additional_snomed_codes",
     "medgen_mondo_additional_snomed_strings",
     *MONDO_OUTPUT_COLUMNS,
-    "umls_api_codes",
-    "umls_api_strings",
     SNOMED_BROADER_CODE_COLUMN,
     SNOMED_BROADER_STRING_COLUMN,
     SNOMED_BROADER_CONFIDENCE_COLUMN,
@@ -153,16 +144,6 @@ NEW_COLUMNS = [
 DEFAULT_SNOMED_BROADER_MIN_SCORE = 0.60
 DEFAULT_SNOMED_BROADER_CANDIDATE_LIMIT = 16
 TEXT_LOOKUP_CACHE_VERSION = 3
-LOCAL_UMLS_QUERY_SYNONYM_MIN_TOKEN_LENGTH = 7
-LOCAL_UMLS_QUERY_SYNONYM_MIN_REPLACEMENT_LENGTH = 4
-LOCAL_UMLS_QUERY_SYNONYM_UMLS_MAX_PER_TOKEN = 3
-LOCAL_UMLS_QUERY_SYNONYM_GENERAL_MAX_PER_TOKEN = 2
-LOCAL_UMLS_QUERY_MAX_VARIANTS = 16
-LOCAL_UMLS_ALLOWED_SNOMED_CLASSES = {
-    "Clinical Finding",
-    "Disorder",
-    "Procedure",
-}
 BRITISH_TO_AMERICAN_QUERY_REPLACEMENTS = (
     (r"\bhaemoglobin\b", "hemoglobin"),
     (r"\bhaematocrit\b", "hematocrit"),
@@ -174,23 +155,6 @@ BRITISH_TO_AMERICAN_QUERY_REPLACEMENTS = (
     (r"\boesophageal\b", "esophageal"),
     (r"\bdiarrhoea\b", "diarrhea"),
 )
-GENERAL_THESAURUS_QUERY_SYNONYMS = {
-    "abnormal": ("irregular", "atypical"),
-    "coldness": ("cold", "chill"),
-    "discomfort": ("pain", "unease"),
-    "disturbance": ("disorder", "problem"),
-    "fluctuation": ("variation", "instability"),
-    "impairment": ("disorder", "loss"),
-    "independence": ("autonomy",),
-    "interrupted": ("stopped", "disrupted"),
-    "sensitive": ("sensitivity", "reactive"),
-    "sensitivity": ("sensitive", "reactivity"),
-    "streaking": ("streak",),
-    "storage": ("preservation",),
-    "therapeutic": ("treatment",),
-    "warmth": ("heat", "warming"),
-    "wasting": ("atrophy",),
-}
 MANUAL_MDR_PARENT_FALLBACKS = {}
 MANUAL_MDR_PARENT_FALLBACKS_BY_TERM = {}
 MANUAL_DIRECT_MEDDRA_MAP_ALIASES = {}
@@ -518,23 +482,6 @@ def parse_args():
         help="Number of lexical SNOMED candidates to inspect when choosing a broader concept fallback.",
     )
     parser.add_argument(
-        "--local-umls-search-url",
-        default=DEFAULT_LOCAL_UMLS_SEARCH_URL,
-        help="Local UMLS search endpoint used as an additional direct SNOMED mapping source.",
-    )
-    parser.add_argument(
-        "--local-umls-search-limit",
-        type=int,
-        default=DEFAULT_LOCAL_UMLS_SEARCH_LIMIT,
-        help="Maximum number of local UMLS search results to inspect per effect term.",
-    )
-    parser.add_argument(
-        "--local-umls-search-timeout",
-        type=float,
-        default=2.0,
-        help="Timeout in seconds for local UMLS search requests.",
-    )
-    parser.add_argument(
         "--manual-mapping-xlsx",
         default=DEFAULT_MANUAL_WORKBOOK,
         help="Manual FAERS MedDRA-to-SNOMED workbook used to seed the mapper.",
@@ -617,7 +564,6 @@ def select_preferred_codes(effect_name, method_codes, lexical_forms_by_code, mdr
             "ohdsi": set(),
             "medgen": set(),
             "mondo": set(),
-            "umls_api": set(),
         }
         return preferred_mapping_codes(
             effect_name,
@@ -917,128 +863,6 @@ def load_text_lookup_indexes_cached(
     )
 
 
-def default_local_umls_query_synonym_cache_path():
-    return repo_path("outputs", "cache", "umls_long_word_query_synonyms.pkl.gz")
-
-
-def normalized_query_variant_token(token):
-    return re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", (token or "").lower())
-
-
-def query_synonym_surface_token(token, min_length=LOCAL_UMLS_QUERY_SYNONYM_MIN_TOKEN_LENGTH):
-    normalized = re.sub(r"[^a-z0-9]+", "", (token or "").lower())
-    if len(normalized) < int(min_length or 0):
-        return ""
-    return normalized
-
-
-def query_synonym_token_key(token):
-    normalized = normalized_query_variant_token(token)
-    if not normalized:
-        return ""
-    return light_stem_token(normalized)
-
-
-@lru_cache(maxsize=8)
-def load_umls_long_word_query_synonyms(mrconso_path):
-    mrconso = Path(mrconso_path).expanduser() if mrconso_path else None
-    if mrconso is None or not mrconso.exists():
-        return {}
-    cache_path = default_local_umls_query_synonym_cache_path()
-
-    def build():
-        configure_csv_limits()
-        by_cui = defaultdict(set)
-        with mrconso.open("r", encoding="latin-1", errors="replace", newline="") as handle:
-            reader = csv.reader(handle, delimiter="|")
-            for row in reader:
-                if len(row) < 17:
-                    continue
-                if row[1] != "ENG":
-                    continue
-                if row[16] and row[16] != "N":
-                    continue
-                cui = (row[0] or "").strip()
-                term = query_synonym_surface_token(
-                    row[14] or "",
-                    min_length=LOCAL_UMLS_QUERY_SYNONYM_MIN_REPLACEMENT_LENGTH,
-                )
-                if not cui or not term:
-                    continue
-                by_cui[cui].add(term)
-
-        synonym_counts = defaultdict(Counter)
-        for terms in by_cui.values():
-            if len(terms) < 2:
-                continue
-            for source in terms:
-                if not query_synonym_surface_token(source):
-                    continue
-                source_key = query_synonym_token_key(source)
-                if not source_key:
-                    continue
-                for target in terms:
-                    if target == source:
-                        continue
-                    synonym_counts[source_key][target] += 1
-
-        return {
-            "synonyms": {
-                key: [
-                    token
-                    for token, _count in sorted(
-                        counts.items(),
-                        key=lambda item: (-item[1], abs(len(item[0]) - len(key)), item[0]),
-                    )[:LOCAL_UMLS_QUERY_SYNONYM_UMLS_MAX_PER_TOKEN]
-                ]
-                for key, counts in synonym_counts.items()
-            }
-        }
-
-    try:
-        payload = load_or_build_gzip_pickle(
-            cache_path,
-            [str(mrconso), str(Path(__file__).resolve()), repo_path("scripts", "_light_stemming.py")],
-            build,
-        )
-    except OSError:
-        return {}
-    synonyms = payload.get("synonyms") if isinstance(payload, dict) else None
-    return synonyms if isinstance(synonyms, dict) else {}
-
-
-def general_thesaurus_query_synonyms_for_token(token):
-    key = query_synonym_token_key(token)
-    if not key:
-        return []
-    candidates = []
-    seen = set()
-    for source_key in (normalized_query_variant_token(token), key):
-        for synonym in GENERAL_THESAURUS_QUERY_SYNONYMS.get(source_key, ()):
-            surface = query_synonym_surface_token(
-                synonym,
-                min_length=LOCAL_UMLS_QUERY_SYNONYM_MIN_REPLACEMENT_LENGTH,
-            )
-            if not surface or surface in seen:
-                continue
-            seen.add(surface)
-            candidates.append(surface)
-            if len(candidates) >= LOCAL_UMLS_QUERY_SYNONYM_GENERAL_MAX_PER_TOKEN:
-                return candidates
-    return candidates
-
-
-def replace_query_term_token(parts, index, replacement):
-    updated = list(parts)
-    original = updated[index]
-    if original.isupper():
-        replacement = replacement.upper()
-    elif original[:1].isupper():
-        replacement = replacement.capitalize()
-    updated[index] = replacement
-    return " ".join(updated)
-
-
 def american_spelling_query_term(term):
     updated = " ".join((term or "").split())
     if not updated:
@@ -1046,79 +870,6 @@ def american_spelling_query_term(term):
     for pattern, replacement in BRITISH_TO_AMERICAN_QUERY_REPLACEMENTS:
         updated = re.sub(pattern, replacement, updated, flags=re.IGNORECASE)
     return updated
-
-
-def long_word_synonym_query_terms(effect_name, mrconso_path=""):
-    normalized = " ".join((effect_name or "").split())
-    if not normalized:
-        return []
-    parts = normalized.split()
-    umls_synonyms = load_umls_long_word_query_synonyms(mrconso_path)
-    variants = []
-    seen = set()
-
-    def add(term):
-        term = " ".join((term or "").split())
-        if not term:
-            return
-        key = term.lower()
-        if key in seen or key == normalized.lower():
-            return
-        seen.add(key)
-        variants.append(term)
-
-    for index, part in enumerate(parts):
-        surface = query_synonym_surface_token(part)
-        if not surface:
-            continue
-        lookup_key = query_synonym_token_key(surface)
-        if not lookup_key:
-            continue
-        for synonym in umls_synonyms.get(lookup_key, ()):
-            add(replace_query_term_token(parts, index, synonym))
-        for synonym in general_thesaurus_query_synonyms_for_token(surface):
-            add(replace_query_term_token(parts, index, synonym))
-            if len(parts) == 2 and index == 0 and synonym.endswith(("ity", "ness", "tion", "sion", "ment")):
-                add(f"{parts[1]} {synonym}")
-        if len(variants) >= LOCAL_UMLS_QUERY_MAX_VARIANTS:
-            break
-    return variants[:LOCAL_UMLS_QUERY_MAX_VARIANTS]
-
-
-def local_umls_query_terms(effect_name, mrconso_path=""):
-    terms = []
-    seen = set()
-
-    def add(term):
-        term = " ".join((term or "").split())
-        if not term:
-            return
-        key = term.lower()
-        if key in seen:
-            return
-        seen.add(key)
-        terms.append(term)
-
-    def add_with_two_word_queries(term):
-        add(term)
-        parts = term.split()
-        if len(parts) < 3:
-            return
-        for index in range(len(parts) - 1):
-            add(" ".join(parts[index : index + 2]))
-
-    add_with_two_word_queries(effect_name)
-    spelling_variant = american_spelling_query_term(effect_name)
-    if spelling_variant and spelling_variant.lower() != effect_name.lower():
-        add_with_two_word_queries(spelling_variant)
-    for variant in lookup_variant_terms(effect_name):
-        add_with_two_word_queries(variant)
-        spelling_variant = american_spelling_query_term(variant)
-        if spelling_variant and spelling_variant.lower() != variant.lower():
-            add_with_two_word_queries(spelling_variant)
-    for variant in long_word_synonym_query_terms(effect_name, mrconso_path):
-        add(variant)
-    return terms[: max(1, LOCAL_UMLS_QUERY_MAX_VARIANTS)]
 
 
 def lookup_variant_terms(effect_name):
@@ -1248,7 +999,6 @@ def preferred_source_name(method_codes, preferred_codes=None):
         ("meddra_map", "MedDRA->SNOMED map"),
         ("snomed_map", "SNOMED->MedDRA map"),
         ("mondo", "MONDO exact xref"),
-        ("umls_api", "Local UMLS search"),
         ("snomed_broader", "SNOMED broader concept fallback"),
         ("ohdsi", "OHDSI"),
     ]
@@ -1271,7 +1021,6 @@ def mapping_confidence(preferred_codes, method_codes, keep_mdr_parent_suggestion
             "ohdsi": 0.84,
             "cui": 0.86,
             "string": 0.68,
-            "umls_api": 0.70,
             "snomed_broader": 0.58,
         }
         score = base_scores.get(primary_method, 0.60)
@@ -1284,7 +1033,6 @@ def mapping_confidence(preferred_codes, method_codes, keep_mdr_parent_suggestion
             ("medgen", "NCBI MedGen exact CUI mapping"),
             ("mondo", "MONDO exact xref"),
             ("ohdsi", "OHDSI"),
-            ("umls_api", "Local UMLS search"),
             ("snomed_broader", "SNOMED broader concept fallback"),
         ]:
             if preferred_codes & set(method_codes.get(method_key, set())):
@@ -1339,66 +1087,6 @@ def mapping_confidence(preferred_codes, method_codes, keep_mdr_parent_suggestion
     return "none", "0.00", "No retained MedDRA-SNOMED mapping"
 
 
-def local_umls_codes_for_effect_name(
-    effect_name,
-    known_snomed_codes,
-    name_by_code,
-    concept_metadata_by_code,
-    standard_replacement_by_code,
-    search_url,
-    limit,
-    timeout_seconds,
-    mrconso_path="",
-):
-    if not search_url or limit <= 0:
-        return set()
-    umls_api_codes = set()
-    umls_api_candidate_names = {}
-    for query_term in local_umls_query_terms(effect_name, mrconso_path):
-        for umls_api_candidate in local_umls_top_snomed_candidates(
-            query_term,
-            search_url=search_url,
-            limit=limit,
-            timeout_seconds=timeout_seconds,
-            max_candidates=limit,
-            require_name_match=True,
-        ):
-            candidate_code = canonical_standard_snomed_code(
-                umls_api_candidate.get("code"),
-                known_snomed_codes,
-                standard_replacement_by_code,
-            )
-            candidate_name = (umls_api_candidate.get("name") or "").strip()
-            preferred_name = (name_by_code.get(candidate_code) or candidate_name).strip()
-            if (
-                candidate_code
-                and candidate_code in known_snomed_codes
-                and (
-                    candidate_name_matches_term(effect_name, candidate_name)
-                    or candidate_name_matches_term(effect_name, preferred_name)
-                )
-            ):
-                umls_api_codes.add(candidate_code)
-                if candidate_name:
-                    umls_api_candidate_names[candidate_code] = candidate_name
-    for candidate_code, candidate_name in umls_api_candidate_names.items():
-        name_by_code.setdefault(candidate_code, candidate_name)
-    return umls_api_codes
-
-
-def require_local_umls_search_available(search_url, timeout_seconds):
-    probe_term = "__map_healthcheck__"
-    try:
-        local_umls_top_snomed_candidates(
-            probe_term,
-            search_url=search_url,
-            limit=1,
-            timeout_seconds=timeout_seconds,
-        )
-    except Exception as exc:
-        raise RuntimeError(f"Local UMLS search is unavailable at {search_url}") from exc
-
-
 def main():
     args = parse_args()
     if not args.snapshot_root:
@@ -1418,35 +1106,10 @@ def main():
             "flag": "--mrconso-cache",
             "note": "This cache is expected under outputs/cache/ for the current workspace.",
         },
-        {
-            "path": args.meddra_map,
-            "label": "MedDRA -> SNOMED map CSV",
-            "source_key": "meddra_snomed_map",
-            "flag": "--meddra-map",
-        },
-        {
-            "path": args.snomed_map,
-            "label": "SNOMED -> MedDRA map CSV",
-            "source_key": "snomed_meddra_map",
-            "flag": "--snomed-map",
-        },
-        {"path": args.ohdsi_concept, "label": "OHDSI CONCEPT.csv", "source_key": "ohdsi_vocab", "flag": "--ohdsi-concept"},
-        {
-            "path": args.ohdsi_relationship,
-            "label": "OHDSI CONCEPT_RELATIONSHIP.csv",
-            "source_key": "ohdsi_vocab",
-            "flag": "--ohdsi-relationship",
-        },
     ]
     if args.snapshot_root:
         requirements.extend(
             [
-                {
-                    "path": args.concept_synonym,
-                    "label": "OHDSI CONCEPT_SYNONYM.csv",
-                    "source_key": "ohdsi_vocab",
-                    "flag": "--concept-synonym",
-                },
                 {"path": args.mrconso, "label": "UMLS MRCONSO.RRF", "source_key": "umls_mrconso", "flag": "--mrconso"},
                 {"path": args.mrrel, "label": "UMLS MRREL.RRF", "source_key": "umls_mrrel", "flag": "--mrrel"},
             ]
@@ -1468,11 +1131,46 @@ def main():
         ]
     )
     require_sources("scripts/map_drug_effect_pairs_snomed.py", requirements)
-    if int(args.local_umls_search_limit or 0) > 0:
-        require_local_umls_search_available(
-            args.local_umls_search_url,
-            float(args.local_umls_search_timeout or 2.0),
-        )
+    warn_missing_sources(
+        "scripts/map_drug_effect_pairs_snomed.py",
+        [
+            {
+                "path": args.meddra_map,
+                "label": "MedDRA -> SNOMED map CSV",
+                "source_key": "meddra_snomed_map",
+                "flag": "--meddra-map",
+                "note": "Optional supporting evidence; the mapper continues without it.",
+            },
+            {
+                "path": args.snomed_map,
+                "label": "SNOMED -> MedDRA map CSV",
+                "source_key": "snomed_meddra_map",
+                "flag": "--snomed-map",
+                "note": "Optional supporting evidence; the mapper continues without it.",
+            },
+            {
+                "path": args.ohdsi_concept,
+                "label": "OHDSI CONCEPT.csv",
+                "source_key": "ohdsi_vocab",
+                "flag": "--ohdsi-concept",
+                "note": "Optional supporting metadata and mapping evidence.",
+            },
+            {
+                "path": args.ohdsi_relationship,
+                "label": "OHDSI CONCEPT_RELATIONSHIP.csv",
+                "source_key": "ohdsi_vocab",
+                "flag": "--ohdsi-relationship",
+                "note": "Optional supporting mapping evidence.",
+            },
+            {
+                "path": args.concept_synonym,
+                "label": "OHDSI CONCEPT_SYNONYM.csv",
+                "source_key": "ohdsi_vocab",
+                "flag": "--concept-synonym",
+                "note": "Optional; SNOMED RF2 supplies candidate labels.",
+            },
+        ],
+    )
     in_delimiter = args.in_delimiter.encode("utf-8").decode("unicode_escape")
     out_delimiter = args.out_delimiter.encode("utf-8").decode("unicode_escape")
     concept_metadata_by_code = load_snomed_concept_metadata(args.ohdsi_concept)
@@ -1520,7 +1218,11 @@ def main():
         token_set_snomed_string_codes,
     ) = load_text_lookup_indexes_cached(
         derived_text_lookup_cache_path(args.mrconso_cache),
-        [args.mrconso_cache, args.ohdsi_concept, args.ohdsi_relationship],
+        [
+            path
+            for path in (args.mrconso_cache, args.ohdsi_concept, args.ohdsi_relationship)
+            if path and Path(path).exists()
+        ],
         term_to_cuis,
         snomed_by_cui,
         known_snomed_codes,
@@ -1634,22 +1336,9 @@ def main():
             token_set_term_to_cuis,
             snomed_by_cui,
         )
-        # Local UMLS is an additional source, not a last-resort-only lookup.
-        umls_api_codes = local_umls_codes_for_effect_name(
-            effect_name,
-            known_snomed_codes=known_snomed_codes,
-            name_by_code=name_by_code,
-            concept_metadata_by_code=concept_metadata_by_code,
-            standard_replacement_by_code=standard_replacement_by_code,
-            search_url=args.local_umls_search_url,
-            limit=args.local_umls_search_limit,
-            timeout_seconds=args.local_umls_search_timeout,
-            mrconso_path=args.mrconso,
-        )
         effect_term_cache[effect_name] = {
             "string_codes": frozenset(string_codes),
             "cui_codes": frozenset(cui_codes),
-            "umls_api_codes": frozenset(umls_api_codes),
         }
 
     prepared_rows = []
@@ -1660,16 +1349,12 @@ def main():
         base_term_data = effect_term_cache.get(effect_name, {})
         string_codes = set(base_term_data.get("string_codes", ()))
         cui_codes = set(base_term_data.get("cui_codes", ()))
-        umls_api_codes = set(base_term_data.get("umls_api_codes", ()))
         mdr_sense_codes = set(mdr_sense_snomed_codes.get(mdr_code, set()))
         if mdr_sense_codes:
             string_overlap = string_codes & mdr_sense_codes
             if string_overlap:
                 string_codes = string_overlap
             cui_codes = set(mdr_sense_codes)
-            umls_api_overlap = umls_api_codes & mdr_sense_codes
-            if umls_api_overlap:
-                umls_api_codes = umls_api_overlap
 
         (
             meddra_map_codes,
@@ -1731,7 +1416,6 @@ def main():
             meddra_map_codes,
             snomed_map_codes,
             baseline_mondo_codes,
-            umls_api_codes,
         )
         medgen_additional_snomed_codes = union_codes(
             medgen_codes,
@@ -1744,7 +1428,6 @@ def main():
             snomed_map_codes,
             medgen_codes,
             mondo_codes,
-            umls_api_codes,
         )
         fallback_only = not direct_match_codes
         method_codes = {
@@ -1757,7 +1440,6 @@ def main():
             "ohdsi": set(),
             "medgen": medgen_codes,
             "mondo": mondo_codes,
-            "umls_api": umls_api_codes,
             "snomed_broader": set(),
         }
         preferred_codes = select_preferred_codes(
@@ -1812,7 +1494,6 @@ def main():
             "medgen_mondo_additional_snomed_codes": medgen_mondo_additional_snomed_codes,
             "mondo_codes": mondo_codes,
             "mondo_mapping": mondo_mapping,
-            "umls_api_codes": umls_api_codes,
             "direct_match_codes": direct_match_codes,
             "preferred_codes": preferred_codes,
             "method_codes": method_codes,
@@ -1933,7 +1614,6 @@ def main():
             ]
             mondo_codes = prepared["mondo_codes"]
             mondo_mapping = prepared["mondo_mapping"]
-            umls_api_codes = prepared["umls_api_codes"]
             direct_match_codes = prepared["direct_match_codes"]
             method_codes = prepared["method_codes"]
             preferred_codes = set(prepared["preferred_codes"])
@@ -1970,7 +1650,6 @@ def main():
                 snomed_map_codes,
                 medgen_codes,
                 mondo_codes,
-                umls_api_codes,
                 snomed_broader_codes,
             )
             mdr_parent_suggestion = None
@@ -2043,8 +1722,6 @@ def main():
                 name_by_code,
             )
             row.update(mondo_mapping)
-            row["umls_api_codes"] = format_codes(umls_api_codes)
-            row["umls_api_strings"] = format_code_names(umls_api_codes, name_by_code)
             row[SNOMED_BROADER_CODE_COLUMN] = format_codes(snomed_broader_codes)
             row[SNOMED_BROADER_STRING_COLUMN] = format_code_names(snomed_broader_codes, name_by_code)
             row[SNOMED_BROADER_CONFIDENCE_COLUMN] = (

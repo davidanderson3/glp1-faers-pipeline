@@ -291,17 +291,18 @@ def load_allowed_snomed_codes(concept_path):
 def load_snomed_lexical_forms(concept_path, snomed_by_cui, allowed_snomed_codes):
     forms_by_code = {}
 
-    with open(concept_path, "r", encoding="utf-8", errors="replace", newline="") as f:
-        next(f, None)
-        for line in f:
-            row = parse_concept_raw_line(line)
-            if row is None or row["vocabulary_id"] != "SNOMED":
-                continue
-            code = row["concept_code"]
-            name = row["concept_name"]
-            if code not in allowed_snomed_codes or not name:
-                continue
-            forms_by_code.setdefault(code, {})[name] = LEXICAL_FORM_PREFERRED
+    if concept_path and Path(concept_path).is_file():
+        with open(concept_path, "r", encoding="utf-8", errors="replace", newline="") as f:
+            next(f, None)
+            for line in f:
+                row = parse_concept_raw_line(line)
+                if row is None or row["vocabulary_id"] != "SNOMED":
+                    continue
+                code = row["concept_code"]
+                name = row["concept_name"]
+                if code not in allowed_snomed_codes or not name:
+                    continue
+                forms_by_code.setdefault(code, {})[name] = LEXICAL_FORM_PREFERRED
 
     for entries in snomed_by_cui.values():
         for entry in entries:
@@ -319,6 +320,9 @@ def load_snomed_lexical_forms(concept_path, snomed_by_cui, allowed_snomed_codes)
 
 def load_snomed_concept_metadata(concept_path):
     metadata_by_code = {}
+
+    if not concept_path or not Path(concept_path).is_file():
+        return metadata_by_code
 
     with open(concept_path, "r", encoding="utf-8", errors="replace", newline="") as f:
         next(f, None)
@@ -353,6 +357,10 @@ def load_snomed_standard_replacement_map(
     relationship_path,
     concept_metadata_by_code=None,
 ):
+    if not concept_path or not relationship_path:
+        return {}
+    if not Path(concept_path).is_file() or not Path(relationship_path).is_file():
+        return {}
     csv.field_size_limit(max(csv.field_size_limit(), 10_000_000))
     concept_meta_by_id = {}
     with open(concept_path, "r", encoding="utf-8", errors="replace", newline="") as f:
@@ -562,6 +570,8 @@ def build_snomed_string_codes(term_to_cuis, snomed_by_cui, allowed_snomed_codes=
 
 def load_mdr_to_snomed_from_meddra_map(map_path):
     mdr_to_snomed = {}
+    if not map_path or not Path(map_path).is_file():
+        return mdr_to_snomed
     with open(map_path, "r", encoding="utf-8", errors="replace", newline="") as f:
         reader = csv.reader(f)
         header = next(reader, [])
@@ -579,6 +589,8 @@ def load_mdr_to_snomed_from_meddra_map(map_path):
 
 def load_mdr_to_snomed_from_snomed_map(map_path):
     mdr_to_snomed = {}
+    if not map_path or not Path(map_path).is_file():
+        return mdr_to_snomed
     with open(map_path, "r", encoding="utf-8", errors="replace", newline="") as f:
         reader = csv.reader(f)
         header = next(reader, [])
@@ -662,6 +674,10 @@ def load_mdr_to_snomed_from_ohdsi(concept_path, relationship_path):
 
 
 def load_mdr_to_snomed_from_ohdsi_cached(concept_path, relationship_path, cache_path):
+    if not concept_path or not relationship_path:
+        return {}
+    if not Path(concept_path).is_file() or not Path(relationship_path).is_file():
+        return {}
     payload = load_or_build_gzip_pickle(
         cache_path,
         [concept_path, relationship_path],
@@ -1141,24 +1157,6 @@ def wrapper_specificity_rank(term, code, lexical_forms_by_code, concept_metadata
     return (-wrapper_penalty, -broad_penalty, overlap, -extra, -len(concept_norm), concept_norm)
 
 
-def keep_well_fit_umls_api_codes(term, preferred_codes, lexical_forms_by_code):
-    kept = set()
-    for code in preferred_codes:
-        forms = lexical_forms_by_code.get(code, ())
-        score = lexical_candidate_score(term, forms)
-        if (
-            score["preferred_exact_text"]
-            or score["exact_text"]
-            or score["preferred_exact_tokens"]
-            or score["exact_tokens"]
-            or score["token_overlap"] >= 2
-            or score["f1"] >= 0.5
-            or (score["token_overlap"] >= 1 and score["sequence"] >= 0.75)
-        ):
-            kept.add(code)
-    return kept
-
-
 def is_specific_subtype_axis_ambiguity(term, preferred_codes, lexical_forms_by_code, concept_metadata_by_code):
     if len(preferred_codes) <= 1:
         return False
@@ -1392,7 +1390,6 @@ def preferred_mapping_codes(term, method_codes, lexical_forms_by_code, concept_m
         "ohdsi": set(method_codes.get("ohdsi", ()) or ()),
         "medgen": set(method_codes.get("medgen", ()) or ()),
         "mondo": set(method_codes.get("mondo", ()) or ()),
-        "umls_api": set(method_codes.get("umls_api", ()) or ()),
     }
     if concept_metadata_by_code:
         normalized_method_codes = {
@@ -1424,7 +1421,6 @@ def preferred_mapping_codes(term, method_codes, lexical_forms_by_code, concept_m
         "string",
         "ohdsi",
         "mondo",
-        "umls_api",
     ]
     best_method = None
     for method_name in priorities:
@@ -1458,7 +1454,6 @@ def preferred_mapping_codes(term, method_codes, lexical_forms_by_code, concept_m
         normalized_method_codes["medgen"],
         normalized_method_codes["ohdsi"],
         normalized_method_codes["mondo"],
-        normalized_method_codes["umls_api"],
         normalized_method_codes["cui"],
         normalized_method_codes["string"],
     ):
@@ -1477,12 +1472,6 @@ def preferred_mapping_codes(term, method_codes, lexical_forms_by_code, concept_m
         lexical_forms_by_code,
         concept_metadata_by_code,
     )
-    if best_method == "umls_api":
-        umls_fit_codes = keep_well_fit_umls_api_codes(term, preferred, lexical_forms_by_code)
-        if umls_fit_codes:
-            preferred = umls_fit_codes
-        else:
-            return set()
     return finalize_preferred_codes(
         term,
         preferred,
@@ -1531,12 +1520,12 @@ def main():
     )
     parser.add_argument(
         "--ohdsi-concept",
-        default=repo_path("data", "reference", "ohdsi", "CONCEPT.csv"),
+        default=repo_path("data", "external", "ohdsi", "CONCEPT.csv"),
         help="Path to OHDSI CONCEPT.csv",
     )
     parser.add_argument(
         "--ohdsi-relationship",
-        default=repo_path("data", "reference", "ohdsi", "CONCEPT_RELATIONSHIP.csv"),
+        default=repo_path("data", "external", "ohdsi", "CONCEPT_RELATIONSHIP.csv"),
         help="Path to OHDSI CONCEPT_RELATIONSHIP.csv",
     )
     parser.add_argument(
@@ -1571,7 +1560,15 @@ def main():
         args.progress_every = 0
 
     term_to_cuis, snomed_by_cui = load_cache(args.mrconso_cache)
-    allowed_snomed_codes = load_allowed_snomed_codes(args.ohdsi_concept)
+    if Path(args.ohdsi_concept).is_file():
+        allowed_snomed_codes = load_allowed_snomed_codes(args.ohdsi_concept)
+    else:
+        allowed_snomed_codes = {
+            entry.get("code")
+            for entries in snomed_by_cui.values()
+            for entry in entries
+            if entry.get("code")
+        }
     concept_metadata_by_code = load_snomed_concept_metadata(args.ohdsi_concept)
     standard_replacement_by_code = load_snomed_standard_replacement_map(
         args.ohdsi_concept,

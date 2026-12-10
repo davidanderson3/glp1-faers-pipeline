@@ -1,8 +1,8 @@
 # Input files
 
 Keep the files in this document in the documented local directories. Obtain and
-use licensed UMLS, SNOMED CT, MedDRA, RxNorm, and OHDSI content under the
-applicable licenses.
+use licensed UMLS, SNOMED CT, MedDRA, RxNorm, and optional OHDSI content under
+the applicable licenses.
 
 Run `make check-inputs` after adding the files. Every path can also be replaced
 on the command line with the Make variable shown below.
@@ -113,18 +113,46 @@ Obtain the same project exports from the maintainer for exact reproduction, or
 build equivalent tables from the pinned RxNorm release. Override their paths with
 `INGREDIENT_VOCAB`, `INGREDIENT_TO_PRODUCT`, and `PRODUCT_VOCAB`.
 
-## 6. MedDRA-SNOMED and OHDSI mapping inputs
+## 6. Optional MedDRA-SNOMED and OHDSI mapping evidence
 
-Add the two licensed crosswalks:
+None of the files in this section is required to run the pipeline. When absent,
+the corresponding evidence columns remain empty and mapping coverage can be
+lower.
+
+### SNOMED CT to MedDRA
+
+NLM distributes the licensed **SNOMED CT→MedDRA Simple Map** in RF2 format from
+the [SNOMED CT International Edition download page](https://www.nlm.nih.gov/healthit/snomedct/international.html).
+The [April 2026 NLM release notice](https://www.nlm.nih.gov/pubs/techbull/mj26/brief/mj26_snomed_meddra.html)
+explains the UMLS license/login requirement and the dependent SNOMED CT release.
+
+Normalize the RF2 map to this project CSV:
 
 ```text
-data/reference/mappings/MedDRA - SNOMED Map.csv
 data/reference/mappings/SNOMED - MedDRA Map.csv
 ```
 
-The forward file uses MedDRA code in column 1 and SNOMED CT code in column 3.
-The reverse file uses SNOMED CT code in column 1 and MedDRA code in column 3.
-Override with `MEDDRA_SNOMED_MAP` and `SNOMED_MEDDRA_MAP`.
+The project CSV uses SNOMED CT code in column 1 and MedDRA code in column 3.
+Override its path with `SNOMED_MEDDRA_MAP`.
+
+### MedDRA to SNOMED CT
+
+Obtain the licensed **MedDRA→SNOMED CT** spreadsheet from the
+[MedDRA mapping page](https://www.meddra.org/mapping) and its authenticated
+Downloads area. Normalize it, if necessary, to:
+
+```text
+data/reference/mappings/MedDRA - SNOMED Map.csv
+```
+
+The project CSV uses MedDRA code in column 1 and SNOMED CT code in column 3.
+Override its path with `MEDDRA_SNOMED_MAP`.
+
+These are directional maps, not a complete crosswalk between the two
+terminologies. Keep the map releases pinned with the corresponding MedDRA and
+SNOMED CT releases for reproducibility.
+
+### OHDSI
 
 Download an OHDSI Athena vocabulary bundle containing MedDRA and SNOMED:
 
@@ -138,13 +166,14 @@ data/external/ohdsi/CONCEPT_RELATIONSHIP.csv
 data/external/ohdsi/CONCEPT_SYNONYM.csv
 ```
 
-Override the directory with `OHDSI_DIR`. These tables supply supporting mapping
-and candidate evidence; UMLS/SNOMED remain authoritative for terminology
-identity and activity.
+Override the directory with `OHDSI_DIR`. These tables supply optional supporting
+mapping and metadata evidence; UMLS/SNOMED remain authoritative for terminology
+identity and activity. `make check-inputs` reports missing files from this
+section as informational warnings rather than failures.
 
-## 7. John-reviewed manual mappings
+## 7. HDS-reviewed manual mappings
 
-Place the John-reviewed mapping workbook and the subsequent review decisions at:
+Place the HDS-reviewed mapping workbook and the subsequent review decisions at:
 
 ```text
 data/reference/manual-mapping.xlsx
@@ -162,15 +191,7 @@ this header:
 meddra_code,meddra_name,reviewed_target_vocab,reviewed_target_code,reviewed_target_name,map_equivalency,semantic_tag,review_comment,automap_match_check,automap_issue,review_source_file,review_source_row
 ```
 
-## 8. Local UMLS search
-
-The mapping command queries a local UMLS search endpoint at
-`http://localhost:3000/api/search` (`LOCAL_UMLS_SEARCH_URL`). Start the same
-service before the mapping stage for the default configuration. Set
-`LOCAL_UMLS_SEARCH_LIMIT=0` to select the alternative local-files mapping
-configuration.
-
-## 9. Automatically downloaded caches
+## 8. Automatically downloaded caches
 
 The pipeline downloads these public resources as needed and stores them under
 `outputs/cache/`:

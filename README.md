@@ -49,15 +49,18 @@ under `outputs/`.
   and place its RRF files under `data/external/rxnorm/rrf/`. Obtain the three
   project lookup CSVs from the maintainer and place them under
   `data/reference/rxnorm_lookup/`.
-- **MedDRA/SNOMED crosswalks:** obtain `MedDRA - SNOMED Map.csv` and
-  `SNOMED - MedDRA Map.csv` from the maintainer under the applicable vocabulary
-  licenses, then place both files under `data/reference/mappings/`. The UMLS
-  release supplies the corresponding MedDRA and SNOMED concept records.
-- **OHDSI mapping evidence:** download a MedDRA and SNOMED vocabulary bundle
-  from [OHDSI Athena](https://athena.ohdsi.org/) and place `CONCEPT.csv`,
-  `CONCEPT_RELATIONSHIP.csv`, and `CONCEPT_SYNONYM.csv` under
+- **Optional SNOMED CT→MedDRA map:** download the licensed RF2 Simple Map
+  package from the [NLM SNOMED CT International Edition page](https://www.nlm.nih.gov/healthit/snomedct/international.html)
+  and normalize it to `data/reference/mappings/SNOMED - MedDRA Map.csv`.
+- **Optional MedDRA→SNOMED CT map:** licensed MedDRA users obtain the
+  spreadsheet release through the [MedDRA mapping page](https://www.meddra.org/mapping)
+  and Downloads area, then place the normalized file at
+  `data/reference/mappings/MedDRA - SNOMED Map.csv`.
+- **Optional OHDSI mapping evidence:** download a MedDRA and SNOMED vocabulary
+  bundle from [OHDSI Athena](https://athena.ohdsi.org/) and place
+  `CONCEPT.csv`, `CONCEPT_RELATIONSHIP.csv`, and `CONCEPT_SYNONYM.csv` under
   `data/external/ohdsi/`.
-- **John-reviewed manual mappings:** obtain `manual-mapping.xlsx` and place it
+- **HDS-reviewed manual mappings:** obtain `manual-mapping.xlsx` and place it
   under `data/reference/`. Each MedDRA code in the workbook supplies the
   reviewed preferred SNOMED target used by the mapper.
 - **Review overrides:** obtain
@@ -67,9 +70,6 @@ under `outputs/`.
 - **MedGen, MONDO, and HPO mappings:** the first mapping run downloads the
   public MedGen identifier map, MONDO ontology and SSSOM mappings, and HPO
   ontology into `outputs/cache/`.
-- **Local UMLS search:** run the project UMLS search service at
-  `http://localhost:3000/api/search` for the default mapping configuration.
-  Obtain its setup instructions from the maintainer.
 
 The exact filenames, CSV headers, directory tree, and path override variables
 are documented in [INPUTS.md](INPUTS.md). Verify the layout with
@@ -91,9 +91,6 @@ check the layout before starting the long build:
 ```sh
 make check-inputs
 ```
-
-The mapper uses a local UMLS search service by default. The path override
-variables are listed in [INPUTS.md](INPUTS.md).
 
 ## Build
 
@@ -118,10 +115,9 @@ The raw workflow runs serially because the quarterly jobs share terminology
 caches. Use the documented `make` commands as written.
 
 MONDO, HPO, and MedGen reference caches are downloaded by the mapping scripts
-into `outputs/cache/` as needed. Supply the remaining inputs locally. The
-default configuration uses the local UMLS HTTP service. Setting
-`LOCAL_UMLS_SEARCH_LIMIT=0` selects the alternative local-files configuration
-and records that configuration in mapping provenance.
+into `outputs/cache/` as needed. Supply the remaining inputs locally. UMLS
+mapping uses the pinned Metathesaurus release files directly; no separate UMLS
+search service or API key is required.
 
 ## Outputs
 
@@ -143,14 +139,17 @@ Intermediate JSONL files and downloaded caches are stored under `outputs/`.
 
 ## Reproducibility and interpretation
 
-- Keep the UMLS release, SNOMED release, RxNorm release, OHDSI vocabulary
-  export, manual-review files, and quarter list fixed for a
+- Keep the UMLS release, SNOMED release, RxNorm release, manual-review files,
+  quarter list, and any optional crosswalk/OHDSI releases fixed for a
   reproducible rerun.
 - UMLS `MRCONSO.RRF`/`MRREL.RRF` and SNOMED RF2 are the terminology authority.
-  OHDSI files contribute supporting mapping evidence.
+  The directional crosswalks and OHDSI files contribute optional supporting
+  mapping evidence; omitting them leaves their output columns empty and can
+  reduce coverage.
 - FAERS is a spontaneous-reporting system. Interpret counts and
   disproportionality fields as reporting summaries and evaluate clinical
   causality with appropriate additional evidence.
-- `config/validation.json` is calibrated to the default 2018Q1-2026Q1 inputs.
-  Review its thresholds before validating a different quarter range or a
-  different terminology/manual-review release.
+- `config/validation.json` is calibrated to the default 2018Q1-2026Q1 inputs,
+  including the optional evidence files used for that reference build. Review
+  its thresholds before validating a different quarter range, evidence bundle,
+  or terminology/manual-review release.

@@ -13,8 +13,6 @@ from map_drug_effect_pairs_snomed import (  # noqa: E402
     collect_codes_for_term,
     derived_text_lookup_cache_path,
     empty_ohdsi_relationship_sets,
-    local_umls_query_terms,
-    local_umls_codes_for_effect_name,
     load_snomed_metadata,
     lookup_map_backed_codes,
     review_decision,
@@ -28,10 +26,29 @@ from map_drug_effect_pairs_snomed import (  # noqa: E402
     select_preferred_codes,
     umls_snomed_name_by_code,
 )
-from snomed_combined_coverage import preferred_mapping_codes  # noqa: E402
+from snomed_combined_coverage import (  # noqa: E402
+    load_mdr_to_snomed_from_meddra_map,
+    load_mdr_to_snomed_from_ohdsi_cached,
+    load_mdr_to_snomed_from_snomed_map,
+    load_snomed_concept_metadata,
+    load_snomed_standard_replacement_map,
+    preferred_mapping_codes,
+)
 
 
 class MapDrugEffectPairsSnomedTests(unittest.TestCase):
+    def test_optional_crosswalk_and_ohdsi_loaders_accept_missing_files(self):
+        missing = "/definitely/not/present.csv"
+
+        self.assertEqual(load_mdr_to_snomed_from_meddra_map(missing), {})
+        self.assertEqual(load_mdr_to_snomed_from_snomed_map(missing), {})
+        self.assertEqual(load_snomed_concept_metadata(missing), {})
+        self.assertEqual(load_snomed_standard_replacement_map(missing, missing), {})
+        self.assertEqual(
+            load_mdr_to_snomed_from_ohdsi_cached(missing, missing, missing),
+            {},
+        )
+
     def test_medgen_can_supply_preferred_code_when_higher_priority_sources_are_empty(self):
         preferred = select_preferred_codes(
             "Example disorder",
@@ -43,7 +60,6 @@ class MapDrugEffectPairsSnomedTests(unittest.TestCase):
                 "ohdsi": set(),
                 "medgen": {"12345"},
                 "mondo": set(),
-                "umls_api": set(),
             },
             {"12345": (("Example disorder", "preferred"),)},
         )
@@ -117,7 +133,6 @@ class MapDrugEffectPairsSnomedTests(unittest.TestCase):
                 "snomed_map": set(),
                 "ohdsi": set(),
                 "mondo": set(),
-                "umls_api": set(),
             },
             {
                 "1371415000": (("Malignant neoplasm progression", "preferred"),),
@@ -137,192 +152,6 @@ class MapDrugEffectPairsSnomedTests(unittest.TestCase):
         )
 
         self.assertEqual(preferred, {"12345"})
-
-    def test_local_umls_codes_require_candidate_name_match(self):
-        import map_drug_effect_pairs_snomed as mod
-
-        original = mod.local_umls_top_snomed_candidates
-        try:
-            seen = {}
-
-            def fake_local_umls_top_snomed_candidates(*args, **kwargs):
-                seen["require_name_match"] = kwargs.get("require_name_match")
-                return [{"code": "29857009", "name": "Postprocedural swelling"}]
-
-            mod.local_umls_top_snomed_candidates = fake_local_umls_top_snomed_candidates
-            name_by_code = {}
-            codes = local_umls_codes_for_effect_name(
-                "Post procedural swelling",
-                known_snomed_codes={"29857009"},
-                name_by_code=name_by_code,
-                concept_metadata_by_code={
-                    "29857009": {
-                        "concept_class_id": "Clinical Finding",
-                        "standard_concept": "S",
-                        "invalid_reason": "",
-                    }
-                },
-                standard_replacement_by_code={},
-                search_url="http://localhost:3000/api/search",
-                limit=3,
-                timeout_seconds=2.0,
-            )
-        finally:
-            mod.local_umls_top_snomed_candidates = original
-
-        self.assertTrue(seen["require_name_match"])
-        self.assertEqual(codes, {"29857009"})
-        self.assertEqual(name_by_code, {"29857009": "Postprocedural swelling"})
-
-    def test_local_umls_codes_reject_arbitrary_extra_content(self):
-        import map_drug_effect_pairs_snomed as mod
-
-        original = mod.local_umls_top_snomed_candidates
-        try:
-            def fake_local_umls_top_snomed_candidates(*args, **kwargs):
-                return [{"code": "248132003", "name": "Craving for food or drink"}]
-
-            mod.local_umls_top_snomed_candidates = fake_local_umls_top_snomed_candidates
-            name_by_code = {}
-            codes = local_umls_codes_for_effect_name(
-                "Food craving",
-                known_snomed_codes={"248132003"},
-                name_by_code=name_by_code,
-                concept_metadata_by_code={
-                    "248132003": {
-                        "concept_class_id": "Clinical Finding",
-                        "standard_concept": "S",
-                        "invalid_reason": "",
-                    }
-                },
-                standard_replacement_by_code={},
-                search_url="http://localhost:3000/api/search",
-                limit=3,
-                timeout_seconds=2.0,
-            )
-        finally:
-            mod.local_umls_top_snomed_candidates = original
-
-        self.assertEqual(codes, set())
-        self.assertEqual(name_by_code, {})
-
-    def test_local_umls_codes_reject_non_clinical_candidates(self):
-        import map_drug_effect_pairs_snomed as mod
-
-        original = mod.local_umls_top_snomed_candidates
-        try:
-            def fake_local_umls_top_snomed_candidates(*args, **kwargs):
-                return [
-                    {"code": "86762007", "name": "Digestive system"},
-                    {"code": "346992009", "name": "Hydrocortisone 10 mg/g cutaneous cream"},
-                    {"code": "126859007", "name": "Neoplasm of pancreas"},
-                ]
-
-            mod.local_umls_top_snomed_candidates = fake_local_umls_top_snomed_candidates
-            name_by_code = {}
-            codes = local_umls_codes_for_effect_name(
-                "Pancreaticobiliary carcinoma",
-                known_snomed_codes={"86762007", "346992009", "126859007"},
-                name_by_code=name_by_code,
-                concept_metadata_by_code={
-                    "86762007": {
-                        "concept_class_id": "Body Structure",
-                        "standard_concept": "S",
-                        "invalid_reason": "",
-                        "domain_id": "Spec Anatomic Site",
-                    },
-                    "346992009": {
-                        "concept_class_id": "Clinical Drug",
-                        "standard_concept": "",
-                        "invalid_reason": "",
-                        "domain_id": "Drug",
-                    },
-                    "126859007": {
-                        "concept_class_id": "Disorder",
-                        "standard_concept": "S",
-                        "invalid_reason": "",
-                        "domain_id": "Condition",
-                    },
-                },
-                standard_replacement_by_code={},
-                search_url="http://localhost:3000/api/search",
-                limit=3,
-                timeout_seconds=2.0,
-            )
-        finally:
-            mod.local_umls_top_snomed_candidates = original
-
-        self.assertEqual(codes, set())
-        self.assertEqual(name_by_code, {})
-
-    def test_local_umls_query_terms_include_general_and_umls_synonym_variants(self):
-        import map_drug_effect_pairs_snomed as mod
-
-        original = mod.load_umls_long_word_query_synonyms
-        try:
-            mod.load_umls_long_word_query_synonyms = lambda _path: {"glycosylate": ["glycated"]}
-            terms = local_umls_query_terms(
-                "Glycosylated haemoglobin decreased",
-                "/tmp/fake-mrconso.rrf",
-            )
-        finally:
-            mod.load_umls_long_word_query_synonyms = original
-
-        self.assertIn("Glycosylated hemoglobin decreased", terms)
-        self.assertIn("Glycosylated haemoglobin below reference range", terms)
-        self.assertIn("Glycated haemoglobin decreased", terms)
-
-    def test_local_umls_query_terms_include_two_word_windows_for_three_word_terms(self):
-        terms = local_umls_query_terms("Severe injection site reaction")
-
-        self.assertIn("Severe injection", terms)
-        self.assertIn("injection site", terms)
-        self.assertIn("site reaction", terms)
-
-    def test_local_umls_codes_can_search_multiple_queries(self):
-        import map_drug_effect_pairs_snomed as mod
-
-        original = mod.local_umls_top_snomed_candidates
-        original_terms = mod.local_umls_query_terms
-        try:
-            seen_terms = []
-
-            def fake_local_umls_query_terms(effect_name, mrconso_path=""):
-                return [effect_name, "Postprocedural swelling"]
-
-            def fake_local_umls_top_snomed_candidates(term, *args, **kwargs):
-                seen_terms.append(term)
-                if term == "Postprocedural swelling":
-                    return [{"code": "29857009", "name": "Postprocedural swelling"}]
-                return []
-
-            mod.local_umls_query_terms = fake_local_umls_query_terms
-            mod.local_umls_top_snomed_candidates = fake_local_umls_top_snomed_candidates
-            name_by_code = {}
-            codes = local_umls_codes_for_effect_name(
-                "Post procedural swelling",
-                known_snomed_codes={"29857009"},
-                name_by_code=name_by_code,
-                concept_metadata_by_code={
-                    "29857009": {
-                        "concept_class_id": "Clinical Finding",
-                        "standard_concept": "S",
-                        "invalid_reason": "",
-                    }
-                },
-                standard_replacement_by_code={},
-                search_url="http://localhost:3000/api/search",
-                limit=3,
-                timeout_seconds=2.0,
-                mrconso_path="/tmp/fake-mrconso.rrf",
-            )
-        finally:
-            mod.local_umls_query_terms = original_terms
-            mod.local_umls_top_snomed_candidates = original
-
-        self.assertEqual(seen_terms, ["Post procedural swelling", "Postprocedural swelling"])
-        self.assertEqual(codes, {"29857009"})
-        self.assertEqual(name_by_code, {"29857009": "Postprocedural swelling"})
 
     def test_collect_codes_for_term_uses_british_to_us_spelling_variant_for_string_lookup(self):
         string_codes, cui_codes = collect_codes_for_term(

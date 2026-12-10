@@ -16,16 +16,19 @@ SOURCE_GUIDE = {
         "`data/raw/faers_ascii_<quarter>/ASCII/`, or override the file paths with `--reac`, `--indi`, and `--drug`."
     ),
     "ohdsi_vocab": (
-        "Download the OHDSI / Athena vocabulary export that includes SNOMED and MedDRA, "
-        "then place the required CSVs under `data/reference/ohdsi/` or override the relevant `--concept*` flags."
+        "Download an optional OHDSI / Athena vocabulary export from https://athena.ohdsi.org/ "
+        "that includes SNOMED and MedDRA, then place its CSVs under `data/external/ohdsi/` "
+        "or override the relevant `--concept*` flags."
     ),
     "meddra_snomed_map": (
-        "Restore the licensed `MedDRA - SNOMED Map.csv` file used by this workspace, "
-        "or place an equivalent local export at `data/reference/mappings/MedDRA - SNOMED Map.csv`."
+        "Obtain the optional licensed MedDRA-to-SNOMED CT spreadsheet through "
+        "https://www.meddra.org/mapping and normalize it to "
+        "`data/reference/mappings/MedDRA - SNOMED Map.csv`."
     ),
     "snomed_meddra_map": (
-        "Restore the licensed `SNOMED - MedDRA Map.csv` file used by this workspace, "
-        "or place an equivalent local export at `data/reference/mappings/SNOMED - MedDRA Map.csv`."
+        "Download the optional licensed SNOMED CT-to-MedDRA RF2 Simple Map package from "
+        "https://www.nlm.nih.gov/healthit/snomedct/international.html and normalize it to "
+        "`data/reference/mappings/SNOMED - MedDRA Map.csv`."
     ),
     "nsides_bundle": (
         "Restore the nSIDES workspace data files under `nSIDES for REAL-KG/` "
@@ -55,8 +58,11 @@ SOURCE_GUIDE = {
 }
 
 
-def _format_missing_message(script_name, missing):
-    lines = [f"Missing required inputs for {script_name}:"]
+def _format_missing_message(script_name, missing, required=True):
+    if required:
+        lines = [f"Missing required inputs for {script_name}:"]
+    else:
+        lines = [f"Optional inputs not found for {script_name}:"]
     for item in missing:
         path = Path(item["path"]).expanduser()
         lines.append(f"- {item['label']}: {path}")
@@ -69,7 +75,7 @@ def _format_missing_message(script_name, missing):
         note = item.get("note")
         if note:
             lines.append(f"  Note: {note}")
-    lines.append("See README.md: 'Getting Missing External Sources'.")
+    lines.append("See README.md and INPUTS.md for external-source instructions.")
     return "\n".join(lines)
 
 
@@ -90,4 +96,4 @@ def warn_missing_sources(script_name, requirements):
         if not path.exists():
             missing.append(item)
     if missing:
-        print(_format_missing_message(script_name, missing), file=sys.stderr)
+        print(_format_missing_message(script_name, missing, required=False), file=sys.stderr)

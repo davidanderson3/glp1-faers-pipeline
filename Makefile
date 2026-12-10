@@ -31,10 +31,6 @@ SNOMED_MEDDRA_MAP ?= $(MAPPING_DIR)/SNOMED - MedDRA Map.csv
 MANUAL_MAPPING_XLSX ?= data/reference/manual-mapping.xlsx
 MANUAL_REVIEW_OVERRIDES ?= data/reference/faers_glp1_meddra_snomed_review_overrides.csv
 
-LOCAL_UMLS_SEARCH_URL ?= http://localhost:3000/api/search
-LOCAL_UMLS_SEARCH_LIMIT ?= 3
-LOCAL_UMLS_SEARCH_TIMEOUT ?= 2.0
-
 MEDGEN_ID_MAPPINGS ?= outputs/cache/MedGenIDMappings.txt.gz
 MEDGEN_ID_MAPPINGS_URL ?= https://ftp.ncbi.nlm.nih.gov/pub/medgen/MedGenIDMappings.txt.gz
 HPO_OBO ?= outputs/cache/hp.obo
@@ -71,11 +67,6 @@ check-inputs:
 		"$(MRREL)" \
 		"$(RXNORM_RELEASE_DIR)" \
 		"$(SNOMED_SNAPSHOT)" \
-		"$(OHDSI_CONCEPT)" \
-		"$(OHDSI_RELATIONSHIP)" \
-		"$(OHDSI_SYNONYM)" \
-		"$(MEDDRA_SNOMED_MAP)" \
-		"$(SNOMED_MEDDRA_MAP)" \
 		"$(MANUAL_MAPPING_XLSX)" \
 		"$(MANUAL_REVIEW_OVERRIDES)" \
 		$(foreach path,$(DRUG_ASCII),"$(path)") \
@@ -84,7 +75,15 @@ check-inputs:
 		if [ ! -e "$$path" ]; then echo "Missing: $$path"; missing=1; fi; \
 	done; \
 	if [ "$$missing" -ne 0 ]; then echo "See INPUTS.md for acquisition and layout instructions."; exit 1; fi; \
-	echo "Required local inputs are present."
+	echo "Required local inputs are present."; \
+	for path in \
+		"$(MEDDRA_SNOMED_MAP)" \
+		"$(SNOMED_MEDDRA_MAP)" \
+		"$(OHDSI_CONCEPT)" \
+		"$(OHDSI_RELATIONSHIP)" \
+		"$(OHDSI_SYNONYM)"; do \
+		if [ ! -e "$$path" ]; then echo "Optional input not found: $$path"; fi; \
+	done
 
 outputs/json/faers_drug_reac_%_with_codes.jsonl:
 	@set -e; \
@@ -180,9 +179,6 @@ $(MAPPED_CSV): $(REPORT_INPUT_CSV) $(MEDGEN_ID_MAPPINGS) scripts/map_drug_effect
 		--snapshot-root "$(SNOMED_SNAPSHOT)" \
 		--medgen-id-mappings "$(MEDGEN_ID_MAPPINGS)" \
 		--medgen-id-mappings-url "$(MEDGEN_ID_MAPPINGS_URL)" \
-		--local-umls-search-url "$(LOCAL_UMLS_SEARCH_URL)" \
-		--local-umls-search-limit "$(LOCAL_UMLS_SEARCH_LIMIT)" \
-		--local-umls-search-timeout "$(LOCAL_UMLS_SEARCH_TIMEOUT)" \
 		--enable-hpo-xrefs \
 		--hpo-obo "$(HPO_OBO)" \
 		--manual-mapping-xlsx "$(MANUAL_MAPPING_XLSX)" \
@@ -223,10 +219,7 @@ $(REPORT_HTML): $(MAPPED_CSV) scripts/build_drug_effect_pairs_snomed_report.py
 		--manual-unmatched-section none \
 		--mrconso "$(MRCONSO)" \
 		--mrrel "$(MRREL)" \
-		--snapshot-root "$(SNOMED_SNAPSHOT)" \
-		--local-umls-search-url "$(LOCAL_UMLS_SEARCH_URL)" \
-		--local-umls-search-limit "$(LOCAL_UMLS_SEARCH_LIMIT)" \
-		--local-umls-search-timeout "$(LOCAL_UMLS_SEARCH_TIMEOUT)"; \
+		--snapshot-root "$(SNOMED_SNAPSHOT)"; \
 	if [ -f "$$tmp_parent" ]; then mv "$$tmp_parent" "$(REPORT_MDR_PARENT_HTML)"; fi; \
 	mv "$$tmp" "$@"; \
 	rmdir "$$tmp_dir"; \

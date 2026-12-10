@@ -26,12 +26,6 @@ from _paths import (
     default_snomed_snapshot_root,
     repo_path,
 )
-from _local_umls_search import (
-    DEFAULT_LOCAL_UMLS_SEARCH_URL,
-    build_local_umls_search_url,
-    candidate_name_matches_term,
-    local_umls_top_snomed_candidates,
-)
 from map_drug_effect_pairs_snomed import (
     manual_direct_meddra_map_alias,
     manual_meddra_parent_fallback,
@@ -58,7 +52,6 @@ MANUAL_UNMATCHED_SECTION_PATH = repo_path(
 DIRECT_SOURCE_COLUMNS = [
     "manual_review",
     "text_match_codes",
-    "umls_api_codes",
     "meddra_map_codes",
     "snomed_map_codes",
     "medgen_codes",
@@ -73,7 +66,6 @@ MDR_PARENT_CONFIDENCE_BUCKETS = ["low", "medium", "high"]
 MAPPING_SOURCE_COLUMNS = [
     ("manual_review", "Manual review"),
     ("text_match_codes", "UMLS/String text match"),
-    ("umls_api_codes", "Local UMLS search"),
     ("meddra_map_codes", "MedDRA->SNOMED map"),
     ("snomed_map_codes", "SNOMED->MedDRA map"),
     ("medgen_codes", "NCBI MedGen exact CUI mapping"),
@@ -112,10 +104,6 @@ MAPPING_SOURCE_DEFINITIONS = {
         "active SNOMEDCT_US identifier. MONDO, HPO, and MedGen UID bridge identifiers are retained as provenance."
     ),
     "ohdsi_codes": "Aggregated drug-effect pairs covered by the OHDSI vocabulary mapping source.",
-    "umls_api_codes": (
-        "Aggregated drug-effect pairs where the local UMLS search service at localhost:3000 contributed up to the "
-        "top 3 fuzzy SNOMED candidates returned for the effect term with definitions excluded."
-    ),
     "snomed_broader_codes": (
         "Aggregated drug-effect pairs that stayed unmatched after the direct mapping sources and were then retained "
         "as the immediate broader SNOMED parent of the best lexical candidate from the official SNOMED RF2 release."
@@ -144,8 +132,7 @@ PREFERRED_MAPPING_ALGORITHM_HTML = "\n".join(
             "<p>The pipeline computes <code>preferred_mapping_codes</code> by applying the direct mapping "
             "sources in a fixed priority order: <code>UMLS CUI synonymy</code>, "
             "<code>String match</code>, <code>MedDRA-&gt;SNOMED map</code>, "
-            "<code>SNOMED-&gt;MedDRA map</code>, <code>Local UMLS search</code>, then "
-            "<code>OHDSI</code>.</p>"
+            "<code>SNOMED-&gt;MedDRA map</code>, then <code>OHDSI</code>.</p>"
         ),
         (
             "<p>For this report, <code>UMLS CUI synonymy</code> and <code>String match</code> are still "
@@ -158,11 +145,6 @@ PREFERRED_MAPPING_ALGORITHM_HTML = "\n".join(
             "mapping. If it returns multiple codes, the resolver first narrows to any overlap with "
             "<code>String match</code> codes, then keeps only the codes with the strongest cross-source support "
             "across all direct mapping signals.</p>"
-        ),
-        (
-            "<p><code>Local UMLS search</code> uses the workspace service at <code>http://localhost:3000/api/search</code> "
-            "with <code>fuzzy=true</code> and <code>include_definitions=false</code>, and can currently contribute "
-            "up to the top 3 SNOMED candidates returned for the effect term.</p>"
         ),
         (
             "<p>If no direct mapping source retains a code, the pipeline can still resolve the term to the next broader "
@@ -416,8 +398,82 @@ EXCLUDED_DAILYMED_SET_IDS = {
 HIDDEN_PRODUCT_CONTEXT_TERMS = ("insulin", "metformin")
 DEFAULT_RXNORM_PRODUCT_CACHE_PATH = repo_path("outputs", "cache", "rxnorm_product_details.csv")
 RXNORM_API_BASE = "https://rxnav.nlm.nih.gov/REST"
-DEFAULT_LOCAL_UMLS_REPORT_SEARCH_LIMIT = 25
-DEFAULT_LOCAL_UMLS_REPORT_TIMEOUT = 2.0
+CANDIDATE_NAME_MATCH_STOPWORDS = {
+    "a",
+    "an",
+    "and",
+    "for",
+    "in",
+    "of",
+    "on",
+    "or",
+    "the",
+    "to",
+    "with",
+    "without",
+}
+CANDIDATE_NAME_GENERIC_EXTRA_TOKENS = {
+    light_stem_token(token)
+    for token in (
+        "abnormality",
+        "condition",
+        "disease",
+        "disorder",
+        "event",
+        "finding",
+        "reaction",
+        "status",
+        "symptom",
+        "syndrome",
+    )
+}
+CANDIDATE_NAME_GENERIC_MISSING_TOKENS = {
+    light_stem_token(token) for token in ("test", "tests")
+}
+
+
+def normalize_candidate_name(value):
+    return " ".join(
+        "".join(char.lower() if char.isalnum() else " " for char in (value or "")).split()
+    )
+
+
+def candidate_name_match_tokens(value):
+    return {
+        light_stem_token(token)
+        for token in normalize_candidate_name(value).split()
+        if token and token not in CANDIDATE_NAME_MATCH_STOPWORDS
+    }
+
+
+def candidate_name_matches_term(term, candidate_name):
+    normalized_term = normalize_candidate_name(term)
+    normalized_name = normalize_candidate_name(candidate_name)
+    if not normalized_term or not normalized_name:
+        return False
+    if normalized_name == normalized_term:
+        return True
+    collapsed_term = "".join(char for char in normalized_term if char.isalnum())
+    collapsed_name = "".join(char for char in normalized_name if char.isalnum())
+    if collapsed_term and collapsed_term == collapsed_name:
+        return True
+    term_tokens = candidate_name_match_tokens(term)
+    candidate_tokens = candidate_name_match_tokens(candidate_name)
+    if not term_tokens or not candidate_tokens:
+        return False
+    if term_tokens == candidate_tokens:
+        return True
+    if (
+        term_tokens <= candidate_tokens
+        and (candidate_tokens - term_tokens) <= CANDIDATE_NAME_GENERIC_EXTRA_TOKENS
+    ):
+        return True
+    if (
+        candidate_tokens <= term_tokens
+        and (term_tokens - candidate_tokens) <= CANDIDATE_NAME_GENERIC_MISSING_TOKENS
+    ):
+        return True
+    return False
 
 
 def parse_args():
@@ -527,32 +583,6 @@ def parse_args():
         "--rxnorm-product-cache",
         default=DEFAULT_RXNORM_PRODUCT_CACHE_PATH,
         help="CSV cache for Product RXCUI names fetched from the RxNorm API.",
-    )
-    parser.add_argument(
-        "--local-umls-search-url",
-        default=DEFAULT_LOCAL_UMLS_SEARCH_URL,
-        help="Local UMLS search endpoint used to render unmatched-pair candidate tables.",
-    )
-    parser.add_argument(
-        "--local-umls-search-limit",
-        type=int,
-        default=DEFAULT_LOCAL_UMLS_REPORT_SEARCH_LIMIT,
-        help="Maximum number of raw local UMLS search results to inspect per unmatched term.",
-    )
-    parser.add_argument(
-        "--local-umls-search-timeout",
-        type=float,
-        default=DEFAULT_LOCAL_UMLS_REPORT_TIMEOUT,
-        help="Timeout in seconds for local UMLS search requests used in the report.",
-    )
-    parser.add_argument(
-        "--local-umls-only-min-confidence-score",
-        type=float,
-        default=0.0,
-        help=(
-            "Report-stage floor for retained mappings supported only by Local UMLS search. "
-            "Rows below this score are treated as unmatched before candidate generation."
-        ),
     )
     parser.add_argument(
         "--snapshot-root",
@@ -665,23 +695,6 @@ def escape(value):
 def progress_log(message):
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     print(f"[progress {timestamp}] {message}", file=sys.stderr, flush=True)
-
-
-def require_local_umls_search_available(search_url, timeout_seconds):
-    probe_url = build_local_umls_search_url(
-        "pain",
-        search_url=search_url,
-        limit=1,
-        fuzzy=True,
-        include_definitions=False,
-    )
-    try:
-        with urlopen(probe_url, timeout=timeout_seconds) as response:
-            response.read(1)
-    except Exception as exc:
-        raise RuntimeError(
-            f"Local UMLS search is unavailable at {search_url}: {exc}"
-        ) from exc
 
 
 def format_value(value, fallback="(blank)"):
@@ -945,62 +958,6 @@ def direct_mapping_source_keys(row):
 
 def preferred_mapping_names(row):
     return parse_code_list(row.get("preferred_mapping_strings"))
-
-
-def local_umls_only_preferred_mapping_is_exactish(row):
-    effect_name = format_value(row.get("effect_name"), "")
-    names = preferred_mapping_names(row)
-    if not effect_name or not names:
-        return False
-    return any(candidate_name_matches_term(effect_name, name) for name in names)
-
-
-def apply_local_umls_only_confidence_floor(rows, min_score):
-    try:
-        threshold = float(min_score or 0.0)
-    except (TypeError, ValueError):
-        threshold = 0.0
-    if threshold <= 0.0:
-        return list(rows), 0, 0
-
-    adjusted_rows = []
-    adjusted_concepts = set()
-    adjusted_row_count = 0
-    for row in rows:
-        direct_keys = direct_mapping_source_keys(row)
-        score = parse_float(row.get("meddra_snomed_mapping_confidence_score")) or 0.0
-        should_demote = False
-        demotion_reason = ""
-        if has_value(row, "preferred_mapping_codes") and direct_keys == ["umls_api_codes"]:
-            if score < threshold:
-                should_demote = True
-                demotion_reason = (
-                    "Local UMLS-only retained mapping below confidence floor "
-                    f"{threshold:.2f} (original {score:.2f})"
-                )
-            elif not local_umls_only_preferred_mapping_is_exactish(row):
-                should_demote = True
-                demotion_reason = (
-                    "Local UMLS-only retained mapping failed exact-ish preferred-label check "
-                    f"(preferred={format_value(row.get('preferred_mapping_strings'), '')})"
-                )
-        if should_demote:
-            adjusted = dict(row)
-            adjusted["preferred_mapping_codes"] = ""
-            adjusted["preferred_mapping_strings"] = ""
-            adjusted["meddra_snomed_mapping_confidence"] = "none"
-            adjusted["meddra_snomed_mapping_confidence_score"] = "0.00"
-            adjusted["meddra_snomed_mapping_quality_rating"] = ""
-            adjusted["meddra_snomed_mapping_confidence_basis"] = f"Cleared in report stage: {demotion_reason}"
-            adjusted_rows.append(adjusted)
-            adjusted_row_count += 1
-            adjusted_concepts.add(meddra_concept_key(row))
-            continue
-        adjusted_rows.append(row)
-
-    return adjusted_rows, adjusted_row_count, len(
-        {concept_key for concept_key in adjusted_concepts if concept_key}
-    )
 
 
 def render_confidence_summary_table(rows):
@@ -2391,7 +2348,6 @@ def mapping_source_example_headers(source_key, ingredient_column, evidence_colum
             headers.append(evidence_column)
         return headers
     if source_key in {
-        "umls_api_codes",
         "meddra_map_codes",
         "snomed_map_codes",
         "medgen_codes",
@@ -2510,7 +2466,6 @@ def mapping_source_example_cells(row, source_key, ingredient_column, evidence_co
             cells.append(format_value(row.get(evidence_column)))
         return cells
     if source_key in {
-        "umls_api_codes",
         "meddra_map_codes",
         "snomed_map_codes",
         "medgen_codes",
@@ -4500,20 +4455,13 @@ def unmatched_candidate_manual_selection_support(candidate):
     return unmatched_candidate_numeric_score(candidate, "manual_selection_support") or 0.0
 
 
-def unmatched_candidate_has_exact_local_match(candidate):
-    sources = candidate.get("sources") or []
-    return "local_umls_exact" in sources and unmatched_candidate_lexical_score(candidate) >= 0.99
-
-
 def unmatched_candidate_sort_key(candidate):
     manual_support = unmatched_candidate_manual_selection_support(candidate)
     sources = candidate.get("sources") or []
     return (
         0 if "manual_selection_exact" in sources else 1,
-        0 if unmatched_candidate_has_exact_local_match(candidate) else 1,
         -manual_support,
         candidate.get("priority", 99),
-        0 if "local_umls" in sources else 1,
         -unmatched_candidate_lexical_score(candidate),
         candidate.get("name", "").lower(),
         candidate.get("code", ""),
@@ -4693,11 +4641,6 @@ def collect_unmatched_candidate_details(unmatched_rows, args, max_candidates=UNM
     )
     progress_total = len(unmatched_items)
     progress_every = max(0, int(getattr(args, "progress_every", DEFAULT_PROGRESS_EVERY) or 0))
-    local_umls_search_url = getattr(args, "local_umls_search_url", DEFAULT_LOCAL_UMLS_SEARCH_URL)
-    local_umls_search_limit = int(
-        getattr(args, "local_umls_search_limit", DEFAULT_LOCAL_UMLS_REPORT_SEARCH_LIMIT) or 0
-    )
-    local_umls_search_enabled = bool(local_umls_search_url and local_umls_search_limit > 0)
     for index, (key, row) in enumerate(unmatched_items, start=1):
         effect_meddra_id, effect_name = key
         row_key = unmatched_choice_row_key(
@@ -4784,92 +4727,6 @@ def collect_unmatched_candidate_details(unmatched_rows, args, max_candidates=UNM
             source_kind = query_spec["source"]
             priority_bonus = query_spec["priority_bonus"]
             query_label = source_kind if source_kind == "effect_name" else f"query_{source_kind}"
-            exact_local_candidates = []
-            if local_umls_search_enabled:
-                try:
-                    exact_local_candidates = local_umls_top_snomed_candidates(
-                        query_term,
-                        search_url=local_umls_search_url,
-                        limit=max(local_umls_search_limit, max_candidates * 3),
-                        timeout_seconds=getattr(args, "local_umls_search_timeout", DEFAULT_LOCAL_UMLS_REPORT_TIMEOUT),
-                        max_candidates=max_candidates,
-                        require_name_match=True,
-                    )
-                except RuntimeError as exc:
-                    progress_log(
-                        f"Local UMLS search skipped for '{query_term}' because it is unavailable: {exc}"
-                    )
-                    exact_local_candidates = []
-            for candidate in exact_local_candidates:
-                add_candidate(
-                    candidate.get("code"),
-                    candidate.get("name"),
-                    "local_umls_exact",
-                    0 + priority_bonus,
-                    lexical_score=1.0,
-                )
-                if source_kind != "effect_name":
-                    add_candidate(
-                        candidate.get("code"),
-                        candidate.get("name"),
-                        query_label,
-                        0 + priority_bonus,
-                        lexical_score=1.0,
-                    )
-
-            local_candidates = []
-            if local_umls_search_enabled:
-                try:
-                    local_candidates = local_umls_top_snomed_candidates(
-                        query_term,
-                        search_url=local_umls_search_url,
-                        limit=max(local_umls_search_limit, max_candidates * 5),
-                        timeout_seconds=getattr(args, "local_umls_search_timeout", DEFAULT_LOCAL_UMLS_REPORT_TIMEOUT),
-                        max_candidates=max_candidates * 3,
-                        require_name_match=False,
-                    )
-                except RuntimeError as exc:
-                    progress_log(
-                        f"Local UMLS search skipped for '{query_term}' because it is unavailable: {exc}"
-                    )
-                    local_candidates = []
-            for candidate in local_candidates:
-                candidate_name = candidate.get("name") or ""
-                source = "local_umls_exact" if candidate_name_matches_term(query_term, candidate_name) else "local_umls"
-                has_meaningful_overlap = unmatched_candidate_has_meaningful_overlap(query_term, candidate_name)
-                product_event_allowed = product_event_candidate_allowed(query_term, candidate_name)
-                if strategy == "product_event":
-                    allow_candidate = source == "local_umls_exact" or product_event_allowed
-                else:
-                    allow_candidate = source == "local_umls_exact" or has_meaningful_overlap
-                if not allow_candidate:
-                    relaxed_fallback_candidates.append(
-                        {
-                            "code": candidate.get("code"),
-                            "name": candidate_name,
-                            "source": source,
-                            "priority": 1 + priority_bonus,
-                            "lexical_score": 1.0 if source == "local_umls_exact" else 0.78,
-                        }
-                    )
-                    continue
-                priority = 0 if source == "local_umls_exact" else 1
-                add_candidate(
-                    candidate.get("code"),
-                    candidate_name,
-                    source,
-                    priority + priority_bonus,
-                    lexical_score=1.0 if source == "local_umls_exact" else 0.78,
-                )
-                if source_kind != "effect_name":
-                    add_candidate(
-                        candidate.get("code"),
-                        candidate_name,
-                        query_label,
-                        priority + priority_bonus,
-                        lexical_score=1.0 if source == "local_umls_exact" else 0.78,
-                    )
-
             if lexical_index:
                 lexical_candidates = collect_term_candidates(
                     query_term,
@@ -4893,7 +4750,7 @@ def collect_unmatched_candidate_details(unmatched_rows, args, max_candidates=UNM
                                 "code": candidate.get("code"),
                                 "name": candidate_name,
                                 "source": "lexical",
-                                "priority": 2 + priority_bonus,
+                                "priority": 1 + priority_bonus,
                                 "lexical_score": float(candidate.get("lexical_score") or candidate.get("score") or 0.0),
                             }
                         )
@@ -4902,7 +4759,7 @@ def collect_unmatched_candidate_details(unmatched_rows, args, max_candidates=UNM
                         candidate.get("code"),
                         candidate_name,
                         "lexical",
-                        2 + priority_bonus,
+                        1 + priority_bonus,
                         lexical_score=float(candidate.get("lexical_score") or candidate.get("score") or 0.0),
                     )
                     if source_kind != "effect_name":
@@ -4910,7 +4767,7 @@ def collect_unmatched_candidate_details(unmatched_rows, args, max_candidates=UNM
                             candidate.get("code"),
                             candidate_name,
                             query_label,
-                            2 + priority_bonus,
+                            1 + priority_bonus,
                             lexical_score=float(candidate.get("lexical_score") or candidate.get("score") or 0.0),
                         )
 
@@ -6018,18 +5875,6 @@ def main():
         rows = list(reader)
         fieldnames = reader.fieldnames or []
     progress_log(f"Report build: loaded {len(rows)} rows")
-    rows, local_umls_floor_row_count, local_umls_floor_concept_count = apply_local_umls_only_confidence_floor(
-        rows,
-        getattr(args, "local_umls_only_min_confidence_score", 0.0),
-    )
-    if local_umls_floor_row_count:
-        progress_log(
-            "Report build: demoted "
-            f"{local_umls_floor_row_count} Local-UMLS-only rows across "
-            f"{local_umls_floor_concept_count} MedDRA concepts using confidence floor "
-            f"{float(getattr(args, 'local_umls_only_min_confidence_score', 0.0)):.2f}"
-        )
-
     ingredient_column = resolve_ingredient_column(fieldnames, args.ingredient_column)
     ingredient_id_column = "ingredient_id" if "ingredient_id" in fieldnames else ""
     evidence_column = args.evidence_column if args.evidence_column in fieldnames else ""
@@ -6404,11 +6249,6 @@ def main():
             "preferred_concepts": preferred_concepts,
             "multiple_preferred_concepts": multiple_preferred_concepts,
             "unmatched_concepts": unmatched_concepts,
-            "local_umls_only_min_confidence_score": float(
-                getattr(args, "local_umls_only_min_confidence_score", 0.0) or 0.0
-            ),
-            "local_umls_demoted_rows": local_umls_floor_row_count,
-            "local_umls_demoted_concepts": local_umls_floor_concept_count,
         }
         if bridge_meddra_summary is not None:
             main_provenance_metadata["bridge_meddra_paths"] = str(
@@ -6438,7 +6278,7 @@ def main():
             "<p>This section summarizes source coverage for resolving MedDRA terms to SNOMED concepts. "
             "<strong>Only-source contribution</strong> counts unique MedDRA codes where that source was the "
             "only direct MedDRA-to-SNOMED mapping source present among Manual review, UMLS/String text match, "
-            "Local UMLS search, MedDRA-&gt;SNOMED, and SNOMED-&gt;MedDRA. "
+            "MedDRA-&gt;SNOMED, and SNOMED-&gt;MedDRA. "
             "The MONDO/HPO bridge coverage is reported in the section below.</p>"
         ),
             render_mapping_source_summary_table(
@@ -6555,11 +6395,6 @@ def main():
         "preferred_concepts": preferred_concepts,
         "multiple_preferred_concepts": multiple_preferred_concepts,
         "unmatched_concepts": unmatched_concepts,
-        "local_umls_only_min_confidence_score": float(
-            getattr(args, "local_umls_only_min_confidence_score", 0.0) or 0.0
-        ),
-        "local_umls_demoted_rows": local_umls_floor_row_count,
-        "local_umls_demoted_concepts": local_umls_floor_concept_count,
     }
     if bridge_meddra_summary is not None:
         main_provenance_metadata["bridge_meddra_paths"] = str(Path(args.bridge_meddra_paths).expanduser())
@@ -6585,7 +6420,7 @@ def main():
             "<p>This section summarizes source coverage for resolving MedDRA terms to SNOMED concepts. "
             "<strong>Only-source contribution</strong> counts unique MedDRA codes where that source was the "
             "only direct MedDRA-to-SNOMED mapping source present among Manual review, UMLS/String text match, "
-            "Local UMLS search, MedDRA-&gt;SNOMED, and SNOMED-&gt;MedDRA.</p>"
+            "MedDRA-&gt;SNOMED, and SNOMED-&gt;MedDRA.</p>"
         ),
         render_mapping_source_summary_table(
             mapping_source_counts,
@@ -6623,13 +6458,6 @@ def main():
             (
                 "<p>Representative mapped drug-effect pairs across the direct mapping sources, including pairs supported "
                 "by multiple sources.</p>"
-            ),
-            (
-                "<p><em>Report-stage Local UMLS confidence floor applied:</em> retained mappings supported only by "
-                f"Local UMLS search and scoring below <code>{float(getattr(args, 'local_umls_only_min_confidence_score', 0.0) or 0.0):.2f}</code> "
-                "were treated as unmatched before candidate generation.</p>"
-                if float(getattr(args, "local_umls_only_min_confidence_score", 0.0) or 0.0) > 0.0
-                else ""
             ),
             render_combined_mapping_examples_table(
                 sampled_mapping_source_rows,
@@ -6679,13 +6507,6 @@ def main():
             (
                 "<p>Representative mapped drug-effect pairs across the direct mapping sources, including pairs supported "
                 "by multiple sources.</p>"
-            ),
-            (
-                "<p><em>Report-stage Local UMLS confidence floor applied:</em> retained mappings supported only by "
-                f"Local UMLS search and scoring below <code>{float(getattr(args, 'local_umls_only_min_confidence_score', 0.0) or 0.0):.2f}</code> "
-                "were treated as unmatched before candidate generation.</p>"
-                if float(getattr(args, "local_umls_only_min_confidence_score", 0.0) or 0.0) > 0.0
-                else ""
             ),
             render_combined_mapping_examples_table(
                 sampled_mapping_source_rows,
