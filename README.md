@@ -22,11 +22,15 @@ regression tests at the same time.
 - `Makefile`: portable raw-to-report targets.
 - `scripts/`: the pipeline scripts and their local Python dependencies.
 - `config/validation.json`: validation thresholds for the default period.
+- `data/reference/manual-mapping.xlsx`: the pinned HDS-reviewed manual mapping
+  workbook.
+- `data/reference/faers_glp1_meddra_snomed_review_overrides.csv`: reviewed
+  decisions that supersede workbook rows where applicable.
 - `tests/`: focused unit tests for extraction, mapping, and validation logic.
 
-Supply FAERS records, reference inputs, and terminology releases using the
-local layout in [INPUTS.md](INPUTS.md). Generated caches and results are written
-under `outputs/`.
+Supply the remaining FAERS records, reference inputs, and terminology releases
+using the local layout in [INPUTS.md](INPUTS.md). Generated caches and results
+are written under `outputs/`.
 
 ## Inputs
 
@@ -60,13 +64,12 @@ under `outputs/`.
   bundle from [OHDSI Athena](https://athena.ohdsi.org/) and place
   `CONCEPT.csv`, `CONCEPT_RELATIONSHIP.csv`, and `CONCEPT_SYNONYM.csv` under
   `data/external/ohdsi/`.
-- **HDS-reviewed manual mappings:** obtain `manual-mapping.xlsx` and place it
-  under `data/reference/`. Each MedDRA code in the workbook supplies the
-  reviewed preferred SNOMED target used by the mapper.
-- **Review overrides:** obtain
-  `faers_glp1_meddra_snomed_review_overrides.csv` and place it under
-  `data/reference/`. A row in this file supersedes the workbook decision for
-  the same MedDRA code.
+- **HDS-reviewed manual mappings:** the repository includes the pinned
+  `data/reference/manual-mapping.xlsx` workbook. Each MedDRA code in the
+  workbook supplies the reviewed preferred SNOMED target used by the mapper.
+- **Review overrides:** the repository includes
+  `data/reference/faers_glp1_meddra_snomed_review_overrides.csv`. A row in this
+  file supersedes the workbook decision for the same MedDRA code.
 - **MedGen, MONDO, and HPO mappings:** the first mapping run downloads the
   public MedGen identifier map, MONDO ontology and SSSOM mappings, and HPO
   ontology into `outputs/cache/`.
@@ -85,7 +88,7 @@ python3 -m venv .venv
 python3 -m pip install -r requirements-dev.txt
 ```
 
-Add the external and project-specific inputs described in `INPUTS.md`, then
+Add the external and non-bundled project inputs described in `INPUTS.md`, then
 check the layout before starting the long build:
 
 ```sh

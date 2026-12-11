@@ -1,8 +1,9 @@
 # Input files
 
-Keep the files in this document in the documented local directories. Obtain and
-use licensed UMLS, SNOMED CT, MedDRA, RxNorm, and optional OHDSI content under
-the applicable licenses.
+Keep the files in this document in the documented local directories. The
+repository already includes the two HDS-reviewed files in section 7. Obtain and
+use the remaining licensed UMLS, SNOMED CT, MedDRA, RxNorm, and optional OHDSI
+content under the applicable licenses.
 
 Run `make check-inputs` after adding the files. Every path can also be replaced
 on the command line with the Make variable shown below.
@@ -173,19 +174,21 @@ section as informational warnings rather than failures.
 
 ## 7. HDS-reviewed manual mappings
 
-Place the HDS-reviewed mapping workbook and the subsequent review decisions at:
+The repository includes and tracks the pinned HDS-reviewed mapping workbook and
+the subsequent review decisions at:
 
 ```text
 data/reference/manual-mapping.xlsx
 data/reference/faers_glp1_meddra_snomed_review_overrides.csv
 ```
 
-Override the paths with `MANUAL_MAPPING_XLSX` and `MANUAL_REVIEW_OVERRIDES`.
-The mapper joins workbook rows by MedDRA code and uses the workbook SCTID and
-SNOMED term as the preferred manual mapping. The review CSV supersedes a
-workbook row with the same MedDRA code and records later target corrections,
-vocabulary dispositions, and reviewed No Map decisions. The override CSV has
-this header:
+No separate download is required for these two default inputs. Override their
+paths with `MANUAL_MAPPING_XLSX` and `MANUAL_REVIEW_OVERRIDES` when testing an
+intentional replacement. The mapper joins workbook rows by MedDRA code and uses
+the workbook SCTID and SNOMED term as the preferred manual mapping. The review
+CSV supersedes a workbook row with the same MedDRA code and records later target
+corrections, vocabulary dispositions, and reviewed No Map decisions. The
+override CSV has this header:
 
 ```csv
 meddra_code,meddra_name,reviewed_target_vocab,reviewed_target_code,reviewed_target_name,map_equivalency,semantic_tag,review_comment,automap_match_check,automap_issue,review_source_file,review_source_row
