@@ -5,11 +5,11 @@ import sys
 SOURCE_GUIDE = {
     "umls_mrconso": (
         "Obtain a licensed UMLS Metathesaurus release from NLM, extract "
-        "`MRCONSO.RRF`, then pass `--mrconso /path/to/MRCONSO.RRF` or place it at the default path."
+        "`MRCONSO.RRF`, then pass its local filename with `--mrconso` or place it at the default path."
     ),
     "umls_mrrel": (
         "Obtain the same licensed UMLS release and extract `MRREL.RRF`, then pass "
-        "`--mrrel /path/to/MRREL.RRF` or place it at the default path."
+        "its local filename with `--mrrel` or place it at the default path."
     ),
     "faers_ascii": (
         "Download the FDA FAERS ASCII quarterly files, extract them under "

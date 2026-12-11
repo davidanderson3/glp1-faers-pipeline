@@ -122,6 +122,25 @@ into `outputs/cache/` as needed. Supply the remaining inputs locally. UMLS
 mapping uses the pinned Metathesaurus release files directly; no separate UMLS
 search service or API key is required.
 
+## Mapping-source contribution
+
+For the reference 2018Q1-2026Q1 build, 4,937 distinct MedDRA concepts received
+a preferred SNOMED mapping. The table assigns each mapping to the source
+selected by the mapper and orders the contributions from largest to smallest.
+
+| Selected mapping source | Preferred mappings | Share |
+|---|---:|---:|
+| UMLS same-CUI mapping | 3,980 | 80.6% |
+| Manual review | 700 | 14.2% |
+| MedDRA-to-SNOMED map | 238 | 4.8% |
+| MONDO exact xref | 14 | 0.3% |
+| SNOMED-to-MedDRA map | 5 | 0.1% |
+
+These primary-source counts are mutually exclusive. Other sources can support
+the same retained mapping as corroborating evidence; for example, UMLS supports
+4,073 of the 4,937 preferred mappings (82.5%) when both primary and
+corroborating roles are counted.
+
 ## Outputs
 
 The default build writes:

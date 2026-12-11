@@ -73,12 +73,28 @@ MAPPING_SOURCE_COLUMNS = [
     ("snomed_broader_codes", "SNOMED broader concept fallback"),
     ("ohdsi_codes", "OHDSI"),
 ]
-SUMMARY_MAPPING_SOURCE_COLUMNS = [
-    *(
-        source
-        for source in MAPPING_SOURCE_COLUMNS
-        if source[0] not in {"snomed_broader_codes", "ohdsi_codes"}
-    ),
+PRIMARY_MAPPING_SOURCE_COLUMNS = [
+    ("manual_review", "Manual review"),
+    ("cui_codes", "UMLS same-CUI mapping"),
+    ("medgen_codes", "NCBI MedGen exact CUI mapping"),
+    ("string_codes", "String match"),
+    ("meddra_map_codes", "MedDRA->SNOMED map"),
+    ("snomed_map_codes", "SNOMED->MedDRA map"),
+    ("mondo_codes", "MONDO exact xref"),
+    ("snomed_broader_codes", "SNOMED broader concept fallback"),
+    ("ohdsi_codes", "OHDSI"),
+]
+PRIMARY_MAPPING_SOURCE_BASIS_PREFIXES = [
+    ("Manual review override", "manual_review"),
+    ("Manual review", "manual_review"),
+    ("UMLS CUI synonymy", "cui_codes"),
+    ("NCBI MedGen exact CUI mapping", "medgen_codes"),
+    ("String match", "string_codes"),
+    ("MedDRA->SNOMED map", "meddra_map_codes"),
+    ("SNOMED->MedDRA map", "snomed_map_codes"),
+    ("MONDO exact xref", "mondo_codes"),
+    ("SNOMED broader concept fallback", "snomed_broader_codes"),
+    ("OHDSI", "ohdsi_codes"),
 ]
 REPORT_SECTION_COLUMNS = [
     *MAPPING_SOURCE_COLUMNS,
@@ -129,16 +145,17 @@ PREFERRED_MAPPING_ALGORITHM_HTML = "\n".join(
         "<section id=\"preferred-mapping-algorithm\">",
         "<h2>Preferred Mapping Algorithm</h2>",
         (
-            "<p>The pipeline computes <code>preferred_mapping_codes</code> by applying the direct mapping "
-            "sources in a fixed priority order: <code>UMLS CUI synonymy</code>, "
+            "<p>The pipeline computes <code>preferred_mapping_codes</code> from manual review and the direct "
+            "mapping signals. The selected-source label uses a fixed priority order: <code>Manual review</code>, "
+            "<code>UMLS CUI synonymy</code>, <code>NCBI MedGen exact CUI mapping</code>, "
             "<code>String match</code>, <code>MedDRA-&gt;SNOMED map</code>, "
-            "<code>SNOMED-&gt;MedDRA map</code>, then <code>OHDSI</code>.</p>"
+            "<code>SNOMED-&gt;MedDRA map</code>, <code>MONDO exact xref</code>, "
+            "<code>SNOMED broader concept fallback</code>, then <code>OHDSI</code>.</p>"
         ),
         (
-            "<p>For this report, <code>UMLS CUI synonymy</code> and <code>String match</code> are still "
-            "displayed as one combined text-derived source in the coverage tables because both resolve "
-            "through the same normalized MRCONSO term expansion, even though the resolver now prefers "
-            "<code>UMLS CUI synonymy</code> ahead of <code>String match</code>.</p>"
+            "<p>The contribution table reports <code>UMLS CUI synonymy</code> separately from "
+            "<code>String match</code>. The detailed examples combine them as a text-derived evidence group "
+            "because both resolve through the same normalized MRCONSO term expansion.</p>"
         ),
         (
             "<p>If the highest-priority source returns a single SNOMED code, that code becomes the preferred "
@@ -820,6 +837,28 @@ def row_matches_mapping_source(row, source_key):
     return False
 
 
+def primary_mapping_source_key(row):
+    """Return the source selected to supply a retained preferred mapping."""
+    if not has_value(row, "preferred_mapping_codes"):
+        return ""
+    if (row.get("mapping_decision") or "").strip() == "accepted_manual_review":
+        return "manual_review"
+
+    basis = (row.get("meddra_snomed_mapping_confidence_basis") or "").strip()
+    for prefix, source_key in PRIMARY_MAPPING_SOURCE_BASIS_PREFIXES:
+        if basis.startswith(prefix):
+            return source_key
+
+    # Older mapped tables may not record the source label in the confidence
+    # basis. Reapply the mapper's source precedence to their retained codes.
+    for source_key, _label in PRIMARY_MAPPING_SOURCE_COLUMNS:
+        if source_key == "manual_review":
+            continue
+        if source_supports_retained_mapping(row, source_key):
+            return source_key
+    return ""
+
+
 def row_sample_key(row, scope, ingredient_column):
     payload = "\t".join(
         [
@@ -946,14 +985,6 @@ def matching_source_lines(row):
 
 def matching_source_value(row):
     return "|".join(matching_source_lines(row))
-
-
-def direct_mapping_source_keys(row):
-    return [
-        source_key
-        for source_key, _label in MAPPING_SOURCE_COLUMNS
-        if row_matches_mapping_source(row, source_key)
-    ]
 
 
 def preferred_mapping_names(row):
@@ -2563,48 +2594,36 @@ def render_mdr_parent_examples_html(headers, grouped_rows):
     return "\n".join(sections)
 
 
-def render_mapping_source_summary_table(
-    mapping_source_counts,
-    total_concepts,
-    mapping_source_unique_counts,
-    bridge_rows=None,
-):
+def render_mapping_source_contribution_table(primary_source_counts, preferred_concepts):
     rows = [
         "<table>",
         (
-            "<thead><tr><th>Mapping source</th><th>Total MedDRA concepts</th><th>Share of total</th>"
-            "<th>Only-source contribution</th></tr></thead>"
+            "<thead><tr><th>Selected mapping source</th><th>Preferred MedDRA mappings</th>"
+            "<th>Share of preferred mappings</th></tr></thead>"
         ),
         "<tbody>",
     ]
-    for source_key, label in SUMMARY_MAPPING_SOURCE_COLUMNS:
-        count = mapping_source_counts.get(source_key, 0)
-        if count <= 0:
-            continue
-        share = f"{(count / total_concepts * 100):.1f}%" if total_concepts else "0.0%"
-        if source_key == "mdr_parent_fallback":
-            unique_html = "<em>n/a</em>"
-        else:
-            unique_count = mapping_source_unique_counts.get(source_key, 0)
-            unique_share = f"{(unique_count / total_concepts * 100):.1f}%" if total_concepts else "0.0%"
-            unique_html = f"{unique_count} ({escape(unique_share)})"
+    label_by_key = dict(PRIMARY_MAPPING_SOURCE_COLUMNS)
+    source_order = {
+        source_key: index
+        for index, (source_key, _label) in enumerate(PRIMARY_MAPPING_SOURCE_COLUMNS)
+    }
+    ranked_sources = sorted(
+        (
+            (source_key, count)
+            for source_key, count in primary_source_counts.items()
+            if count > 0
+        ),
+        key=lambda item: (-item[1], source_order.get(item[0], len(source_order)), item[0]),
+    )
+    for source_key, count in ranked_sources:
+        label = label_by_key.get(source_key, source_key)
+        share = f"{(count / preferred_concepts * 100):.1f}%" if preferred_concepts else "0.0%"
         rows.append(
             "<tr>"
             f"<td>{escape(label)}</td>"
             f"<td>{count}</td>"
             f"<td>{escape(share)}</td>"
-            f"<td>{unique_html}</td>"
-            "</tr>"
-        )
-    for label, count, share, unique_html in bridge_rows or []:
-        if not count:
-            continue
-        rows.append(
-            "<tr>"
-            f"<td>{escape(label)}</td>"
-            f"<td>{count}</td>"
-            f"<td>{escape(share)}</td>"
-            f"<td>{unique_html}</td>"
             "</tr>"
         )
     rows.extend(["</tbody>", "</table>"])
@@ -5914,8 +5933,8 @@ def main():
     total_rows = len(rows)
     drug_summaries = {}
     mapping_source_counts = defaultdict(int)
-    mapping_source_unique_counts = defaultdict(int)
-    concept_direct_sources = defaultdict(set)
+    primary_mapping_source_counts = defaultdict(int)
+    concept_primary_sources = defaultdict(set)
     concept_source_matches = defaultdict(set)
     concept_mapping_status = defaultdict(
         lambda: {
@@ -6072,8 +6091,10 @@ def main():
                 code_status["unmatched"] = True
         for code in parse_code_list(row.get("preferred_mapping_codes")):
             selected_snomed_codes.add(code)
-        direct_keys = direct_mapping_source_keys(row)
         concept_key = meddra_concept_key(row)
+        primary_source_key = primary_mapping_source_key(row)
+        if primary_source_key and concept_key:
+            concept_primary_sources[concept_key].add(primary_source_key)
         if concept_key != ("", ""):
             concept_status = concept_mapping_status[concept_key]
             if has_value(row, "preferred_mapping_codes"):
@@ -6082,10 +6103,6 @@ def main():
                 concept_status["multiple_preferred_mappings"] = True
             if row_is_unmatched(row):
                 concept_status["unmatched"] = True
-        if len(direct_keys) == 1:
-            concept_direct_sources[concept_key].add(direct_keys[0])
-        elif direct_keys:
-            concept_direct_sources[concept_key].update(direct_keys)
         for source_key, _label in REPORT_SECTION_COLUMNS:
             if not row_matches_mapping_source(row, source_key):
                 continue
@@ -6139,13 +6156,21 @@ def main():
     for concept_key, matched_sources in concept_source_matches.items():
         for source_key in matched_sources:
             mapping_source_counts[source_key] += 1
-        direct_sources = {
-            source_key
-            for source_key in concept_direct_sources.get(concept_key, set())
-            if source_key in dict(MAPPING_SOURCE_COLUMNS)
-        }
-        if len(direct_sources) == 1:
-            mapping_source_unique_counts[next(iter(direct_sources))] += 1
+    primary_source_order = {
+        source_key: index
+        for index, (source_key, _label) in enumerate(PRIMARY_MAPPING_SOURCE_COLUMNS)
+    }
+    for concept_key, source_keys in concept_primary_sources.items():
+        if not source_keys:
+            continue
+        selected_source = min(
+            source_keys,
+            key=lambda source_key: (
+                primary_source_order.get(source_key, len(primary_source_order)),
+                source_key,
+            ),
+        )
+        primary_mapping_source_counts[selected_source] += 1
 
     if args.drug_summary_mode == "reactions":
         drug_summaries = build_dailymed_drug_summaries(
@@ -6273,18 +6298,16 @@ def main():
             )
 
         bridge_overview_sections = [
-        "<h2>Mapping Source Coverage for MedDRA-to-SNOMED Mapping</h2>",
+        "<h2>Mapping Source Contribution to Preferred MedDRA-to-SNOMED Mappings</h2>",
         (
-            "<p>This section summarizes source coverage for resolving MedDRA terms to SNOMED concepts. "
-            "<strong>Only-source contribution</strong> counts unique MedDRA codes where that source was the "
-            "only direct MedDRA-to-SNOMED mapping source present among Manual review, UMLS/String text match, "
-            "MedDRA-&gt;SNOMED, and SNOMED-&gt;MedDRA. "
-            "The MONDO/HPO bridge coverage is reported in the section below.</p>"
+            "<p>Each retained preferred mapping is assigned to the source selected by the mapper's fixed "
+            "precedence. The mutually exclusive counts are ordered from the largest contribution to the "
+            "smallest and sum to the preferred mapped MedDRA concepts. Additional source signals can "
+            "corroborate the selected mapping.</p>"
         ),
-            render_mapping_source_summary_table(
-                mapping_source_counts,
-                total_meddra_concepts,
-                mapping_source_unique_counts,
+            render_mapping_source_contribution_table(
+                primary_mapping_source_counts,
+                preferred_concepts,
             ),
             render_summary_metrics_table(
                 total_meddra_concepts,
@@ -6415,17 +6438,16 @@ def main():
         )
 
     bridge_overview_sections = [
-        "<h2>Mapping Source Coverage for MedDRA-to-SNOMED Mapping</h2>",
+        "<h2>Mapping Source Contribution to Preferred MedDRA-to-SNOMED Mappings</h2>",
         (
-            "<p>This section summarizes source coverage for resolving MedDRA terms to SNOMED concepts. "
-            "<strong>Only-source contribution</strong> counts unique MedDRA codes where that source was the "
-            "only direct MedDRA-to-SNOMED mapping source present among Manual review, UMLS/String text match, "
-            "MedDRA-&gt;SNOMED, and SNOMED-&gt;MedDRA.</p>"
+            "<p>Each retained preferred mapping is assigned to the source selected by the mapper's fixed "
+            "precedence. The mutually exclusive counts are ordered from the largest contribution to the "
+            "smallest and sum to the preferred mapped MedDRA concepts. Additional source signals can "
+            "corroborate the selected mapping.</p>"
         ),
-        render_mapping_source_summary_table(
-            mapping_source_counts,
-            total_meddra_concepts,
-            mapping_source_unique_counts,
+        render_mapping_source_contribution_table(
+            primary_mapping_source_counts,
+            preferred_concepts,
         ),
         render_summary_metrics_table(
             total_meddra_concepts,
